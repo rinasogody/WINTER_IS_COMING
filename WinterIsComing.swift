@@ -7,6 +7,7 @@
 
 import Cocoa
 import SpriteKit
+import Network
 
 // MARK: - Settings (feel free to tweak)
 
@@ -41,6 +42,7 @@ enum Cfg {
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
+    static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
 }
 
 // MARK: - Find the Dock (needs Accessibility permission)
@@ -235,6 +237,7 @@ let layers: [Layer] = [
     var dragging = false
     var vel = CGVector.zero
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
+    var look: (face: Int, outfit: Int)?   // on a snowman's head: which face and outfit it wears
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
         body = SKSpriteNode(texture: bodyTex)
@@ -1056,7 +1059,7 @@ struct Outfit {
 
     // MARK: Faces
 
-    static let faceCount = 24
+    nonisolated static let faceCount = 24
 
     static func face(_ i: Int, on h: SKNode, R: CGFloat) {
         let dir: CGFloat = Bool.random() ? 1 : -1      // carrot points left or right
@@ -1176,7 +1179,7 @@ struct Outfit {
 
     // MARK: Outfits
 
-    static let outfitCount = 32
+    nonisolated static let outfitCount = 32
 
     static func outfit(_ i: Int) -> Outfit {
         let red = rgb(0.82, 0.16, 0.18), green = rgb(0.13, 0.55, 0.30), blue = rgb(0.20, 0.42, 0.85)
@@ -2395,6 +2398,11 @@ final class SnowScene: SKScene {
             if st.count == 3 { makeSnowman(st) }
         } else {
             b.node.zPosition = 6.5
+            // A hard fling throws it to the friend picked in the menu
+            if hypot(dragVel.dx, dragVel.dy) > Cfg.throwSpeed, onThrow?(b.r) == true {
+                throwAway(b)
+                return
+            }
             // Let go: it falls (with a bit of the throw) and lands on whatever is below
             b.drop(vel: CGVector(dx: max(-600, min(600, dragVel.dx * 0.5)),
                                  dy: max(-400, min(400, dragVel.dy * 0.5))))
@@ -2430,20 +2438,22 @@ final class SnowScene: SKScene {
         for x in stack(from: base(of: b)) {
             x.decor?.removeFromParent()
             x.decor = nil
+            x.look = nil
         }
     }
 
     /// Three stacked balls become a snowman with a random face and outfit (never the same pair twice in a row)
-    func makeSnowman(_ st: [Snowball]) {
+    func makeSnowman(_ st: [Snowball], lookFace: Int? = nil, lookOutfit: Int? = nil) {
         let body = st[1], head = st[2]
         removeDecor(stackOf: head)
 
-        var f = Int.random(in: 0..<SnowmanLook.faceCount)
-        var o = Int.random(in: 0..<SnowmanLook.outfitCount)
-        if f == lastFace && o == lastOutfit { f = (f + 1) % SnowmanLook.faceCount; o = (o + 1) % SnowmanLook.outfitCount }
+        var f = lookFace ?? Int.random(in: 0..<SnowmanLook.faceCount)
+        var o = lookOutfit ?? Int.random(in: 0..<SnowmanLook.outfitCount)
+        if lookFace == nil, f == lastFace && o == lastOutfit { f = (f + 1) % SnowmanLook.faceCount; o = (o + 1) % SnowmanLook.outfitCount }
         lastFace = f
         lastOutfit = o
         let outfit = SnowmanLook.outfit(o)
+        head.look = (f, o)
 
         let R = head.r
         let h = SKNode()
@@ -2460,6 +2470,162 @@ final class SnowScene: SKScene {
         SnowmanLook.body(outfit, on: bd, B: body.r)
         body.node.addChild(bd)
         body.decor = bd
+    }
+
+    // MARK: Snowball fights
+
+    /// Set by the app: sends a snowball of this radius to the picked friend; false if nobody is picked
+    var onThrow: ((CGFloat) -> Bool)?
+
+    /// The thrown ball whooshes away into the distance
+    func throwAway(_ b: Snowball) {
+        if let i = balls.firstIndex(where: { $0 === b }) { balls.remove(at: i) }
+        if activeBall === b { activeBall = nil }
+        let v = dragVel
+        b.node.zPosition = 9
+        b.node.run(.sequence([
+            .group([.move(by: CGVector(dx: v.dx * 0.18, dy: v.dy * 0.18 + 40), duration: 0.4),
+                    .scale(to: 0.12, duration: 0.4),
+                    .fadeOut(withDuration: 0.4)]),
+            .removeFromParent(),
+        ]))
+        if let snd = NSSound(named: "Blow")?.copy() as? NSSound { snd.volume = 0.5; snd.play() }
+    }
+
+    /// A little "from …" tag that fades away
+    func showTag(_ text: String, at p: CGPoint) {
+        let tag = SKLabelNode(text: text)
+        tag.fontName = NSFont.boldSystemFont(ofSize: 13).fontName
+        tag.fontSize = 13
+        tag.fontColor = .white
+        tag.verticalAlignmentMode = .center
+        let bg = SKShapeNode(rectOf: CGSize(width: tag.frame.width + 18, height: 22), cornerRadius: 11)
+        bg.fillColor = NSColor(calibratedWhite: 0, alpha: 0.45)
+        bg.strokeColor = .clear
+        bg.addChild(tag)
+        bg.position = CGPoint(x: min(max(p.x, 80), size.width - 80), y: min(p.y, size.height - 30))
+        bg.zPosition = 53
+        addChild(bg)
+        bg.run(.sequence([.wait(forDuration: 2.5), .fadeOut(withDuration: 0.6), .removeFromParent()]))
+    }
+
+    /// A friend's snowball flies at the screen and splats on the glass
+    func catchSnowball(r: CGFloat, from: String) {
+        guard let bt = ballTex else { return }
+        let p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
+        let incoming = SKSpriteNode(texture: bt)
+        incoming.size = CGSize(width: r * 2, height: r * 2)
+        incoming.position = p
+        incoming.zPosition = 49
+        incoming.setScale(0.1)
+        addChild(incoming)
+        incoming.run(.sequence([.scale(to: 1.5, duration: 0.28), .removeFromParent()])) { [weak self] in
+            self?.splatOnGlass(at: p, r: r, from: from)
+        }
+    }
+
+    func splatOnGlass(at p: CGPoint, r: CGFloat, from: String) {
+        if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.play() }
+        let blob = SKNode()
+        blob.position = p
+        blob.zPosition = 49
+        let R = r * 1.25
+        func puff(_ x: CGFloat, _ y: CGFloat, _ rr: CGFloat) {
+            let c = SKShapeNode(circleOfRadius: max(1, rr))
+            c.fillColor = NSColor(calibratedWhite: 0.98, alpha: 0.96)
+            c.strokeColor = NSColor(calibratedRed: 0.80, green: 0.88, blue: 0.97, alpha: 0.6)
+            c.lineWidth = 1
+            c.position = CGPoint(x: x, y: y)
+            blob.addChild(c)
+        }
+        puff(0, 0, R)
+        for k in 0..<9 {                                   // lumpy edge
+            let a = CGFloat(k) / 9 * 2 * .pi + rnd(-0.3, 0.3), d = R * rnd(0.8, 1.3)
+            puff(cos(a) * d, sin(a) * d, R * rnd(0.18, 0.42))
+        }
+        for _ in 0..<6 {                                   // little flecks around it
+            let a = rnd(0, 2 * .pi), d = R * rnd(1.5, 2.3)
+            puff(cos(a) * d, sin(a) * d, R * rnd(0.06, 0.14))
+        }
+        for _ in 0..<3 { puff(rnd(-R * 0.6, R * 0.6), -R * rnd(1.0, 1.5), R * rnd(0.15, 0.25)) }   // drips
+        blob.setScale(0.6)
+        addChild(blob)
+        blob.run(.scale(to: 1, duration: 0.08))
+        showTag("❄︎ from \(from)", at: CGPoint(x: p.x, y: p.y + R * 2.4 + 14))
+
+        // After a moment it slides down the glass and drops onto the snow, ready to be thrown back
+        let groundY = (ground?.topY ?? 0) + r
+        let startY = p.y, dist = max(0, p.y - groundY)
+        let dur = max(0.6, Double(dist / 140))
+        blob.run(.sequence([
+            .wait(forDuration: 1.4),
+            .customAction(withDuration: dur) { n, el in
+                let t = el / CGFloat(dur)
+                n.position.y = startY - dist * t * t
+                n.yScale = 1 + 0.25 * t
+            },
+            .removeFromParent(),
+        ])) { [weak self] in self?.landCaughtBall(x: p.x, r: r) }
+    }
+
+    func landCaughtBall(x: CGFloat, r: CGFloat) {
+        guard let g = ground, let bt = ballTex, let st = speckTex else { return }
+        let b = Snowball(body: bt, specks: st)
+        b.r = r
+        b.x = min(max(x, r), size.width - r)
+        b.pile = g
+        b.y = g.topY + r - 1.5
+        b.layout()
+        world.addChild(b.node)
+        balls.append(b)
+        trimBalls()
+        for _ in 0..<8 {
+            spawnClump(at: CGPoint(x: b.x + rnd(-r, r), y: b.y), vel: CGVector(dx: rnd(-80, 80), dy: rnd(40, 140)), sourceID: -3)
+        }
+    }
+
+    /// A friend's snowman appears on the snow, wearing the same face and outfit
+    func catchSnowman(face: Int, outfit: Int, from: String) {
+        guard let g = ground, let bt = ballTex, let st = speckTex else { return }
+        let x = rnd(size.width * 0.15, size.width * 0.85)
+        var built: [Snowball] = []
+        for (i, rr) in [CGFloat(34), 26, 19].enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            b.x = x
+            if let below = built.last {
+                b.below = below
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.pile = g
+                b.y = g.topY + rr - 1.5
+            }
+            b.node.zPosition = 6.5 + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        makeSnowman(built, lookFace: face, lookOutfit: outfit)
+        for _ in 0..<16 {
+            spawnClump(at: CGPoint(x: x + rnd(-40, 40), y: g.topY + rnd(0, 60)), vel: CGVector(dx: rnd(-120, 120), dy: rnd(60, 200)), sourceID: -3)
+        }
+        if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.play() }
+        showTag("⛄ from \(from)", at: CGPoint(x: x, y: built[2].y + 19 + 50))
+    }
+
+    /// Your newest snowman floats away (to be sent to a friend); returns its look, or nil if there is none
+    func sendAwaySnowman() -> (face: Int, outfit: Int)? {
+        guard let head = balls.last(where: { $0.look != nil && $0.decor != nil && !$0.falling && !$0.dragging && $0.below != nil }),
+              let look = head.look else { return nil }
+        for b in stack(from: base(of: head)) {
+            if let i = balls.firstIndex(where: { $0 === b }) { balls.remove(at: i) }
+            b.node.run(.sequence([
+                .group([.moveBy(x: 0, y: 160, duration: 0.6), .scale(to: 0.2, duration: 0.6), .fadeOut(withDuration: 0.6)]),
+                .removeFromParent(),
+            ]))
+        }
+        return look
     }
 
     // MARK: Snowballs
@@ -2589,7 +2755,7 @@ final class SnowScene: SKScene {
             let b = balls[i]
             var gone = false
             if b.falling {
-                if b.decor != nil { b.decor?.removeFromParent(); b.decor = nil }
+                if b.decor != nil { b.decor?.removeFromParent(); b.decor = nil; b.look = nil }
                 b.node.zPosition = 6.5
                 let prevBottom = b.y - b.r
                 b.vel.dy -= Cfg.gravity * dt
@@ -2909,6 +3075,122 @@ final class SnowScene: SKScene {
 
 // MARK: - Transparent full-screen window + menu bar icon
 
+// MARK: - Snowball fights over the local network (Bonjour)
+
+/// What a friend's Mac sent us, already checked
+enum Incoming {
+    case ball(r: CGFloat, from: String)
+    case snowman(face: Int, outfit: Int, from: String)
+}
+
+/// Finds other Macs running WinterIsComing on the same network and passes snowballs back and forth.
+/// Each throw is one small JSON message over its own TCP connection; anything odd that arrives is ignored.
+final class SnowNet {
+    static let type = "_winterball._tcp"
+    static let maxBytes = 4096
+    let myID = UUID().uuidString
+    var listener: NWListener?
+    var browser: NWBrowser?
+    private(set) var peers: [String: NWEndpoint] = [:]   // friend's Mac name -> address
+    var onReceive: ((Incoming) -> Void)?
+    private var recent: [Date] = []
+
+    func start(name: String) {
+        guard listener == nil else { return }
+        if let l = try? NWListener(using: .tcp) {
+            var txt = NWTXTRecord()
+            txt["id"] = myID
+            l.service = NWListener.Service(name: name, type: Self.type, domain: nil, txtRecord: txt)
+            l.newConnectionHandler = { [weak self] c in self?.accept(c) }
+            l.stateUpdateHandler = { st in if case .failed(let e) = st { print("❄︎ Snowball fights: can't listen (\(e))") } }
+            l.start(queue: .main)
+            listener = l
+        }
+        let b = NWBrowser(for: .bonjourWithTXTRecord(type: Self.type, domain: nil), using: .tcp)
+        b.browseResultsChangedHandler = { [weak self] results, _ in self?.update(results) }
+        b.stateUpdateHandler = { st in if case .failed(let e) = st { print("❄︎ Snowball fights: can't look for friends (\(e))") } }
+        b.start(queue: .main)
+        browser = b
+    }
+
+    func stop() {
+        listener?.cancel(); listener = nil
+        browser?.cancel(); browser = nil
+        peers = [:]
+    }
+
+    private func update(_ results: Set<NWBrowser.Result>) {
+        var p: [String: NWEndpoint] = [:]
+        for r in results {
+            guard case let .service(name, _, _, _) = r.endpoint else { continue }
+            if case let .bonjour(txt) = r.metadata, txt["id"] == myID { continue }   // that's us
+            p[name] = r.endpoint
+        }
+        peers = p
+    }
+
+    @discardableResult
+    func send(_ msg: [String: Any], to name: String) -> Bool {
+        guard let ep = peers[name],
+              let data = try? JSONSerialization.data(withJSONObject: msg), data.count <= Self.maxBytes else { return false }
+        let c = NWConnection(to: ep, using: .tcp)
+        c.stateUpdateHandler = { st in
+            switch st {
+            case .ready: c.send(content: data, isComplete: true, completion: .contentProcessed { _ in c.cancel() })
+            case .failed, .waiting: c.cancel()
+            default: break
+            }
+        }
+        c.start(queue: .main)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { c.cancel() }
+        return true
+    }
+
+    private func accept(_ c: NWConnection) {
+        let now = Date()
+        recent = recent.filter { now.timeIntervalSince($0) < 10 }
+        guard recent.count < 15 else { c.cancel(); return }      // nobody gets to flood the screen
+        recent.append(now)
+        c.start(queue: .main)
+        read(c, Data())
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { c.cancel() }
+    }
+
+    private func read(_ c: NWConnection, _ soFar: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: Self.maxBytes) { [weak self] d, _, done, err in
+            var buf = soFar
+            if let d { buf.append(d) }
+            if err != nil || buf.count > Self.maxBytes { c.cancel(); return }
+            if done {
+                c.cancel()
+                if let m = SnowNet.parse(buf) { self?.onReceive?(m) }
+            } else {
+                self?.read(c, buf)
+            }
+        }
+    }
+
+    /// Only well-formed messages get through; sizes and names are clamped
+    static func parse(_ data: Data) -> Incoming? {
+        guard let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (o["v"] as? Int) == 1, let kind = o["kind"] as? String else { return nil }
+        let scalars = ((o["from"] as? String) ?? "").unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars.prefix(32))
+        var from = String(view).trimmingCharacters(in: .whitespaces)
+        if from.isEmpty { from = "a friend" }
+        switch kind {
+        case "ball":
+            guard let r = (o["r"] as? NSNumber)?.doubleValue, r.isFinite else { return nil }
+            return .ball(r: min(max(CGFloat(r), 8), Cfg.ballMaxRadius), from: from)
+        case "snowman":
+            return .snowman(face: (o["face"] as? Int) ?? -1, outfit: (o["outfit"] as? Int) ?? -1, from: from)
+        default:
+            return nil
+        }
+    }
+}
+
 /// Lets the very first click reach the scene even though this app is never the active app
 final class OverlaySKView: SKView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -2931,12 +3213,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var awaySince: Date?            // set while locked or asleep, so the frost can catch up afterwards
     var frostItem: NSMenuItem!
     var frostOn: Bool { UserDefaults.standard.bool(forKey: "frost") }
+    let net = SnowNet()
+    var throwTarget: String?        // the friend's Mac that hard-flung snowballs go to (nil = keep them here)
+    var throwMenu: NSMenu!
+    var snowmanMenu: NSMenu!
+    var fightsItem: NSMenuItem!
+    var fightsOn: Bool { UserDefaults.standard.bool(forKey: "fights") }
+    var nameItem: NSMenuItem!
+    /// The name friends see (in their menu and on the "from …" tag); set from the ❄︎ menu
+    var myName: String {
+        let n = (UserDefaults.standard.string(forKey: "fightName") ?? "").trimmingCharacters(in: .whitespaces)
+        return n.isEmpty ? (NSFullUserName().split(separator: " ").first.map(String.init) ?? "a friend") : String(n.prefix(32))
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        UserDefaults.standard.register(defaults: ["frost": true])
+        UserDefaults.standard.register(defaults: ["frost": true, "fights": true])
         buildWindows()
 
         setupMenu()
+        net.onReceive = { [weak self] m in self?.caught(m) }
+        if fightsOn { net.start(name: myName) }
         // Show the how-to-play tips once, the very first time the app opens
         if !UserDefaults.standard.bool(forKey: "seenGuide") {
             UserDefaults.standard.set(true, forKey: "seenGuide")
@@ -2997,6 +3293,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.origin = screen.frame.origin
             scene.primaryH = primaryH
             scene.screen = screen
+            scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.isPaused = userPaused
             view.presentScene(scene)
             window.contentView = view
@@ -3048,6 +3345,63 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func freezeNow() {
         for s in scenes { s.addFrost(1) }
+    }
+
+    // MARK: Snowball fights
+
+    func throwBall(_ r: CGFloat) -> Bool {
+        guard fightsOn, let t = throwTarget else { return false }
+        return net.send(["v": 1, "kind": "ball", "r": Double(r), "from": myName], to: t)
+    }
+
+    /// Something arrived from a friend: show it on the screen you're looking at
+    func caught(_ m: Incoming) {
+        guard fightsOn, !userPaused else { return }
+        guard let sc = scenes.first(where: { CGRect(origin: .zero, size: $0.size).contains($0.mouse()) }) ?? scenes.first else { return }
+        switch m {
+        case let .ball(r, from):
+            sc.catchSnowball(r: r, from: from)
+        case let .snowman(face, outfit, from):
+            let f = (0..<SnowmanLook.faceCount).contains(face) ? face : Int.random(in: 0..<SnowmanLook.faceCount)
+            let o = (0..<SnowmanLook.outfitCount).contains(outfit) ? outfit : Int.random(in: 0..<SnowmanLook.outfitCount)
+            sc.catchSnowman(face: f, outfit: o, from: from)
+        }
+    }
+
+    @objc func toggleFights() {
+        let on = !fightsOn
+        UserDefaults.standard.set(on, forKey: "fights")
+        fightsItem.state = on ? .on : .off
+        if on { net.start(name: myName) } else { net.stop(); throwTarget = nil }
+    }
+
+    @objc func setName() {
+        let alert = NSAlert()
+        alert.messageText = "Your name for snowball fights"
+        alert.informativeText = "Friends on your network see this in their menu and on the snowballs you throw."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = myName
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate(ignoringOtherApps: true)
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        UserDefaults.standard.set(field.stringValue, forKey: "fightName")
+        nameItem.title = "Your Name: \(myName)…"
+        if fightsOn { net.stop(); net.start(name: myName) }    // show up under the new name
+    }
+
+    @objc func pickTarget(_ sender: NSMenuItem) {
+        throwTarget = sender.representedObject as? String
+    }
+
+    @objc func sendSnowman(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String, net.peers[name] != nil else { return }
+        var look: (face: Int, outfit: Int)?
+        for s in scenes where look == nil { look = s.sendAwaySnowman() }
+        let l = look ?? (Int.random(in: 0..<SnowmanLook.faceCount), Int.random(in: 0..<SnowmanLook.outfitCount))
+        net.send(["v": 1, "kind": "snowman", "face": l.face, "outfit": l.outfit, "from": myName], to: name)
     }
 
     @objc func sessionResigned() {
@@ -3121,6 +3475,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         freeze.target = self
         menu.addItem(freeze)
 
+        menu.addItem(.separator())
+        fightsItem = NSMenuItem(title: "Snowball Fights 🎯", action: #selector(toggleFights), keyEquivalent: "")
+        fightsItem.target = self
+        fightsItem.state = fightsOn ? .on : .off
+        menu.addItem(fightsItem)
+        let throwItem = NSMenuItem(title: "Throw Snowballs At", action: nil, keyEquivalent: "")
+        throwMenu = NSMenu()
+        throwMenu.delegate = self
+        throwItem.submenu = throwMenu
+        menu.addItem(throwItem)
+        nameItem = NSMenuItem(title: "Your Name: \(myName)…", action: #selector(setName), keyEquivalent: "")
+        nameItem.target = self
+        menu.addItem(nameItem)
+        let snowItem = NSMenuItem(title: "Send Snowman To", action: nil, keyEquivalent: "")
+        snowmanMenu = NSMenu()
+        snowmanMenu.delegate = self
+        snowItem.submenu = snowmanMenu
+        menu.addItem(snowItem)
+        menu.addItem(.separator())
+
         let clear = NSMenuItem(title: "Clear Snow", action: #selector(clearSnow), keyEquivalent: "c")
         clear.target = self
         menu.addItem(clear)
@@ -3168,6 +3542,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
+        🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball hard
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
         """
@@ -3185,6 +3560,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func screensChanged() {
         // Rebuild only if the set of displays really changed (this also runs on every wake-up)
         if windows.map(\.frame) != NSScreen.screens.map(\.frame) { buildWindows() }
+    }
+}
+
+/// The friend lists are filled in every time a menu opens, from whoever is around right now
+extension AppDelegate: NSMenuDelegate {
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let names = net.peers.keys.sorted()
+        if menu === throwMenu {
+            let none = NSMenuItem(title: "Nobody (keep them here)", action: #selector(pickTarget(_:)), keyEquivalent: "")
+            none.target = self
+            none.state = throwTarget == nil ? .on : .off
+            menu.addItem(none)
+            if !names.isEmpty { menu.addItem(.separator()) }
+        }
+        for n in names {
+            let it = NSMenuItem(title: n, action: menu === throwMenu ? #selector(pickTarget(_:)) : #selector(sendSnowman(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = n
+            if menu === throwMenu { it.state = n == throwTarget ? .on : .off }
+            menu.addItem(it)
+        }
+        if names.isEmpty {
+            let it = NSMenuItem(title: fightsOn ? "No one nearby yet" : "Snowball Fights is off", action: nil, keyEquivalent: "")
+            it.isEnabled = false
+            menu.addItem(it)
+        }
     }
 }
 

@@ -43,6 +43,8 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>LSMinimumSystemVersion</key>     <string>12.0</string>
   <key>LSUIElement</key>                <true/>
   <key>NSHighResolutionCapable</key>    <true/>
+  <key>NSLocalNetworkUsageDescription</key> <string>WinterIsComing looks for friends on your network so you can throw snowballs at each other.</string>
+  <key>NSBonjourServices</key>          <array><string>_winterball._tcp</string></array>
 </dict>
 </plist>
 EOF
