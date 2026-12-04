@@ -25,14 +25,17 @@ enum Cfg {
     static let flakesInFront = true          // some of the smallest flakes fall in front of windows, so they can reach the Dock
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
-    static let ballMaxRadius: CGFloat = 28   // and stops growing at this size
+    static let ballMaxRadius: CGFloat = 50   // and stops growing at this size
     static let maxBalls = 20                 // oldest resting snowballs are removed beyond this
-    static let lightSpacing: CGFloat = 22    // distance between fairy light bulbs
-    static let lightSpan: CGFloat = 120      // distance between the points where the wire is "hooked"
-    static let lightSag: CGFloat = 9         // how far the wire droops between hooks
+    static let lightSpacing: CGFloat = 24    // distance between fairy light bulbs
+    static let lightSpan: CGFloat = 130      // distance between the points where the wire is "hooked"
+    static let lightSag: CGFloat = 14        // how far the wire droops between hooks
     static let lightInset: CGFloat = 14      // keep clear of the window's rounded corners
-    static let bulbGlow: CGFloat = 19        // size of a bulb's soft glow
-    static let bulbCore: CGFloat = 5.5       // size of a bulb's bright center
+    static let bulbGlow: CGFloat = 26        // size of a bulb's soft glow
+    static let bulbCore: CGFloat = 3.5       // size of a bulb's hot, almost white center
+    static let bulbWidth: CGFloat = 6        // width of a glass bulb
+    static let bulbLength: CGFloat = 9       // length of a glass bulb
+    static let capHeight: CGFloat = 3        // height of the green socket that clips the bulb onto the wire
     static let dockGain: CGFloat = 3.0       // snow landing on the Dock counts this many times more, so it builds up
     static let frostIdleDelay: Double = 60   // seconds without mouse/keyboard before frost starts creeping in
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
@@ -174,6 +177,44 @@ let layers: [Layer] = [
             ctx.setFillColor(CGColor(red: 0.66, green: 0.73, blue: 0.87, alpha: rnd(0.25, 0.55)))
             ctx.fillEllipse(in: CGRect(x: rnd(6, s - 14), y: rnd(6, s - 14), width: d, height: d))
         }
+        return true
+    }
+    return SKTexture(image: img)
+}
+
+// Glass bulb of a string light: wide near the socket, tapering to a rounded tip that points down.
+// Drawn in white and grey so it can be tinted any color; the darker edge makes the glass look round.
+@MainActor func makeBulbTexture() -> SKTexture {
+    let w: CGFloat = 32, h: CGFloat = 48
+    let img = NSImage(size: NSSize(width: w, height: h), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: w * 0.5, y: 1))                                        // tip (bottom)
+        path.addCurve(to: CGPoint(x: w - 1, y: h * 0.62),
+                      control1: CGPoint(x: w * 0.80, y: h * 0.10), control2: CGPoint(x: w - 1, y: h * 0.36))
+        path.addCurve(to: CGPoint(x: w * 0.5, y: h - 1),                                // base (top, at the socket)
+                      control1: CGPoint(x: w - 1, y: h * 0.88), control2: CGPoint(x: w * 0.80, y: h - 1))
+        path.addCurve(to: CGPoint(x: 1, y: h * 0.62),
+                      control1: CGPoint(x: w * 0.20, y: h - 1), control2: CGPoint(x: 1, y: h * 0.88))
+        path.addCurve(to: CGPoint(x: w * 0.5, y: 1),
+                      control1: CGPoint(x: 1, y: h * 0.36), control2: CGPoint(x: w * 0.20, y: h * 0.10))
+        path.closeSubpath()
+        ctx.addPath(path)
+        ctx.clip()
+        let colors = [
+            CGColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1.0),
+            CGColor(red: 0.92, green: 0.92, blue: 0.92, alpha: 0.95),
+            CGColor(red: 0.55, green: 0.55, blue: 0.55, alpha: 0.9),
+        ] as CFArray
+        let locs: [CGFloat] = [0, 0.5, 1]
+        guard let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locs) else { return false }
+        ctx.drawRadialGradient(grad,
+                               startCenter: CGPoint(x: w * 0.5, y: h * 0.45), startRadius: 0,
+                               endCenter: CGPoint(x: w * 0.5, y: h * 0.5), endRadius: h * 0.6,
+                               options: [.drawsAfterEndLocation])
+        // a small shine on the glass, top left
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
+        ctx.fillEllipse(in: CGRect(x: w * 0.22, y: h * 0.55, width: w * 0.16, height: h * 0.22))
         return true
     }
     return SKTexture(image: img)
@@ -346,42 +387,95 @@ let layers: [Layer] = [
 
 // MARK: - Fairy lights
 
-/// One glowing bulb: a soft colored glow with a brighter center that twinkles
+/// One bulb of a string of lights: a small glass bulb clipped onto the wire by a green socket, lighting up
+/// the window around it. Each bulb hangs at a slightly different angle and swings a little, like a real string.
 @MainActor final class Bulb {
-    let glow: SKSpriteNode
-    let core: SKSpriteNode
+    let node = SKNode()          // sits where the socket clips onto the wire; rotates so the bulb can swing
+    let halo: SKSpriteNode       // wide, faint light spilling onto the window
+    let glow: SKSpriteNode       // tighter glow around the glass
+    let glass: SKSpriteNode      // the colored glass
+    let core: SKSpriteNode       // hot, almost white center where the filament is
+    let cap: SKSpriteNode        // little green plastic socket
     let phase = rnd(0, 6.28)
-    let speed = rnd(1.2, 3.0)
+    let speed = rnd(0.6, 1.4)    // slow, gentle breathing
+    let tilt = rnd(-0.28, 0.28)  // resting angle
     var pos = CGPoint.zero
+    private var flickerAt: CGFloat = -1   // next moment this bulb flickers
+    private var flickerEnd: CGFloat = 0
 
-    init(texture: SKTexture, color: NSColor) {
-        glow = SKSpriteNode(texture: texture)
-        glow.color = color
+    init(glowTexture: SKTexture, glassTexture: SKTexture, color: NSColor) {
+        let L = Cfg.bulbLength, W = Cfg.bulbWidth
+        let mid = CGPoint(x: 0, y: -Cfg.capHeight - L * 0.5 + 0.5)   // center of the glass, just below the socket
+
+        halo = SKSpriteNode(texture: glowTexture)
+        halo.color = color
+        halo.colorBlendFactor = 1
+        halo.size = CGSize(width: Cfg.bulbGlow * 2, height: Cfg.bulbGlow * 2)
+        halo.position = mid
+
+        glow = SKSpriteNode(texture: glowTexture)
+        glow.color = color.blended(withFraction: 0.15, of: .white) ?? color
         glow.colorBlendFactor = 1
         glow.size = CGSize(width: Cfg.bulbGlow, height: Cfg.bulbGlow)
-        core = SKSpriteNode(texture: texture)
-        core.color = color.blended(withFraction: 0.2, of: .white) ?? color   // keep the center colorful
+        glow.position = mid
+        glow.zPosition = 0.05
+
+        glass = SKSpriteNode(texture: glassTexture)
+        glass.color = color
+        glass.colorBlendFactor = 1
+        glass.size = CGSize(width: W, height: L)
+        glass.position = mid
+        glass.zPosition = 0.1
+
+        core = SKSpriteNode(texture: glowTexture)
+        core.color = color.blended(withFraction: 0.7, of: .white) ?? .white
         core.colorBlendFactor = 1
-        core.size = CGSize(width: Cfg.bulbCore, height: Cfg.bulbCore)
-        core.zPosition = 0.1
+        core.size = CGSize(width: Cfg.bulbCore, height: Cfg.bulbCore * 1.3)
+        core.position = CGPoint(x: 0, y: mid.y + 0.5)
+        core.zPosition = 0.15
+
+        cap = SKSpriteNode(color: NSColor(calibratedRed: 0.07, green: 0.20, blue: 0.10, alpha: 1),
+                           size: CGSize(width: W * 0.7, height: Cfg.capHeight))
+        cap.position = CGPoint(x: 0, y: -Cfg.capHeight * 0.5)
+        cap.zPosition = 0.2
+
+        for n in [halo, glow, glass, core, cap] { node.addChild(n) }
+        node.zRotation = tilt
     }
 
     /// reveal goes 0 → 1 as the bulb lights up after being hung
     func twinkle(_ t: CGFloat, reveal: CGFloat) {
-        let k = 0.75 + 0.25 * sin(t * speed + phase)
-        glow.alpha = 0.8 * k * reveal
-        core.alpha = (0.85 + 0.15 * k) * reveal
+        // Real bulbs mostly glow steadily, breathing just a little...
+        var k = 0.9 + 0.06 * sin(t * speed + phase) + 0.04 * sin(t * speed * 2.7 + phase * 1.3)
+        // ...and every now and then one flickers for a moment
+        if flickerAt < 0 { flickerAt = t + rnd(2, 15) }
+        if t >= flickerAt {
+            flickerEnd = t + rnd(0.06, 0.2)
+            flickerAt = t + rnd(6, 22)
+        }
+        if t < flickerEnd { k *= rnd(0.3, 0.65) }
+        halo.alpha = 0.22 * k * reveal
+        glow.alpha = 0.6 * k * reveal
+        core.alpha = k * reveal
+        glass.alpha = 0.45 + 0.55 * k * reveal   // unlit glass is still faintly visible
+    }
+
+    /// The middle of the glass in scene coordinates (used to hide bulbs behind other windows)
+    var center: CGPoint {
+        let d = Cfg.capHeight + Cfg.bulbLength * 0.5
+        return CGPoint(x: pos.x + d * sin(node.zRotation), y: pos.y - d * cos(node.zRotation))
     }
 }
 
 /// A string of fairy lights hanging just below the top edge of one window
 @MainActor final class LightString {
+    // Warm, slightly softened colors, like classic glass Christmas bulbs
     static let colors: [NSColor] = [
-        NSColor(calibratedRed: 1.00, green: 0.10, blue: 0.12, alpha: 1),   // red
-        NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.00, alpha: 1),   // amber
-        NSColor(calibratedRed: 0.05, green: 0.95, blue: 0.20, alpha: 1),   // green
-        NSColor(calibratedRed: 0.10, green: 0.42, blue: 1.00, alpha: 1),   // blue
-        NSColor(calibratedRed: 1.00, green: 0.15, blue: 0.62, alpha: 1),   // pink
+        NSColor(calibratedRed: 0.95, green: 0.18, blue: 0.15, alpha: 1),   // red
+        NSColor(calibratedRed: 1.00, green: 0.60, blue: 0.15, alpha: 1),   // amber
+        NSColor(calibratedRed: 0.15, green: 0.72, blue: 0.35, alpha: 1),   // green
+        NSColor(calibratedRed: 0.22, green: 0.45, blue: 0.98, alpha: 1),   // blue
+        NSColor(calibratedRed: 1.00, green: 0.84, blue: 0.45, alpha: 1),   // warm white
     ]
     let node = SKNode()
     let wire = SKShapeNode()
@@ -409,8 +503,8 @@ let layers: [Layer] = [
     }
 
     init(parent: SKNode) {
-        wire.strokeColor = NSColor(calibratedWhite: 0.12, alpha: 0.85)
-        wire.lineWidth = 1.2
+        wire.strokeColor = NSColor(calibratedRed: 0.08, green: 0.18, blue: 0.10, alpha: 0.9)   // dark green cord
+        wire.lineWidth = 1.5
         node.zPosition = 5.5
         node.addChild(wire)
         parent.addChild(node)
@@ -426,21 +520,23 @@ let layers: [Layer] = [
     }
 
     /// Follow the window; new bulbs are only made when its width changes
-    func place(in r: CGRect, texture: SKTexture) {
+    func place(in r: CGRect, texture: SKTexture, glassTexture: SKTexture) {
         let w = max(0, r.width - 2 * Cfg.lightInset)
         let count = max(2, Int(w / Cfg.lightSpacing))
         rect = r
         if bulbs.count != count {
-            for b in bulbs { b.glow.removeFromParent(); b.core.removeFromParent() }
-            bulbs = (0..<count).map { Bulb(texture: texture, color: LightString.colors[$0 % LightString.colors.count]) }
-            for b in bulbs { node.addChild(b.glow); node.addChild(b.core) }
+            for b in bulbs { b.node.removeFromParent() }
+            bulbs = (0..<count).map {
+                Bulb(glowTexture: texture, glassTexture: glassTexture, color: LightString.colors[$0 % LightString.colors.count])
+            }
+            for b in bulbs { node.addChild(b.node) }
         }
         for (i, b) in bulbs.enumerated() {
             let x = r.minX + Cfg.lightInset + (CGFloat(i) + 0.5) * w / CGFloat(bulbs.count)
             let dx = sway * (0.6 + 0.4 * sin(b.phase))      // each bulb swings a little differently
-            b.pos = CGPoint(x: x + dx, y: wireY(x) - 4)     // bulbs hang just under the wire
-            b.glow.position = b.pos
-            b.core.position = b.pos
+            b.pos = CGPoint(x: x + dx, y: wireY(x) + 0.5)   // the socket clips onto the wire
+            b.node.position = b.pos
+            b.node.zRotation = b.tilt + sway * 0.07          // the bulb swings with the string
         }
     }
 
@@ -457,14 +553,1363 @@ let layers: [Layer] = [
             x += 4
         }
         wire.path = p
-        for b in bulbs {
-            let h = hidden(b.pos)
-            b.glow.isHidden = h
-            b.core.isHidden = h
-        }
+        for b in bulbs { b.node.isHidden = hidden(b.center) }
     }
 
     func remove() { node.removeFromParent() }
+}
+
+// MARK: - Snowman looks
+// Every snowman gets a random face and a random outfit, so no two look quite the same.
+// An outfit is a hat, something around the neck, something on the back, something in the hand and face extras.
+// Add your own: write a new case in face(_:) or outfit(_:) and raise faceCount / outfitCount.
+
+enum Hat {
+    case none
+    case topHat(NSColor, band: NSColor, holly: Bool)
+    case beanie(NSColor, cuff: NSColor, pompom: NSColor)
+    case santa
+    case earmuffs(NSColor, band: NSColor)
+    case bowler(NSColor)
+    case crown
+    case wizard(NSColor)
+    case pirate
+    case viking
+    case chef
+    case party(NSColor, dots: NSColor)
+    case cowboy(NSColor)
+    case propeller
+    case gradCap
+    case witch
+    case antlers
+    case halo
+    case unicorn
+    case flowerCrown
+    case trafficCone
+    case jester
+    case astronaut
+    case sailor
+}
+
+enum Neck {
+    case none
+    case scarf(NSColor, stripes: NSColor?)
+    case bowTie(NSColor)
+    case necktie(NSColor)
+    case bandana(NSColor)
+    case pearls
+    case lights
+    case bells
+    case lei
+    case medal
+    case ruff
+}
+
+enum Back {
+    case none
+    case cape(NSColor, edge: NSColor)
+    case royalCape
+    case wings
+    case fur
+}
+
+enum HandItem {
+    case none
+    case wand
+    case candyCane
+    case balloon(NSColor)
+    case broom
+    case lollipop(NSColor)
+    case cutlass
+    case spoon
+    case lantern
+    case flag(NSColor)
+    case scroll
+}
+
+enum FaceExtra {
+    case mustache(NSColor)
+    case beard(NSColor)
+    case eyepatch
+    case monocle
+    case glasses
+    case redNose
+}
+
+struct Outfit {
+    var hat: Hat = .none
+    var neck: Neck = .none
+    var buttons: NSColor? = nil      // nil = coal
+    var mittens: NSColor? = nil
+    var back: Back = .none
+    var item: HandItem = .none
+    var extras: [FaceExtra] = []
+}
+
+@MainActor enum SnowmanLook {
+    static let coal = NSColor(calibratedWhite: 0.08, alpha: 1)
+    static let carrotColor = NSColor(calibratedRed: 0.96, green: 0.52, blue: 0.13, alpha: 1)
+    static let pink = NSColor(calibratedRed: 1.00, green: 0.45, blue: 0.55, alpha: 1)
+    static let blushColor = NSColor(calibratedRed: 1.00, green: 0.50, blue: 0.55, alpha: 0.45)
+    static let mouthDark = NSColor(calibratedRed: 0.25, green: 0.05, blue: 0.08, alpha: 1)
+    static let white = NSColor(calibratedWhite: 1, alpha: 1)
+    static let gold = NSColor(calibratedRed: 1.00, green: 0.78, blue: 0.20, alpha: 1)
+    static let wood = NSColor(calibratedRed: 0.55, green: 0.36, blue: 0.20, alpha: 1)
+    static let silver = NSColor(calibratedRed: 0.78, green: 0.80, blue: 0.84, alpha: 1)
+    static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat = 1) -> NSColor {
+        NSColor(calibratedRed: r, green: g, blue: b, alpha: a)
+    }
+
+    // MARK: Drawing helpers
+
+    @discardableResult
+    static func dot(_ p: SKNode, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ c: NSColor? = nil) -> SKShapeNode {
+        let n = SKShapeNode(circleOfRadius: max(0.6, r))
+        n.fillColor = c ?? coal
+        n.strokeColor = .clear
+        n.position = CGPoint(x: x, y: y)
+        p.addChild(n)
+        return n
+    }
+
+    @discardableResult
+    static func fill(_ p: SKNode, _ path: CGPath, _ c: NSColor, outline: NSColor? = nil, width: CGFloat = 1) -> SKShapeNode {
+        let n = SKShapeNode(path: path)
+        n.fillColor = c
+        n.strokeColor = outline ?? .clear
+        n.lineWidth = max(0.6, width)
+        p.addChild(n)
+        return n
+    }
+
+    @discardableResult
+    static func stroke(_ p: SKNode, _ path: CGPath, _ c: NSColor, _ w: CGFloat) -> SKShapeNode {
+        let n = SKShapeNode(path: path)
+        n.strokeColor = c
+        n.fillColor = .clear
+        n.lineWidth = max(0.8, w)
+        n.lineCap = .round
+        n.lineJoin = .round
+        p.addChild(n)
+        return n
+    }
+
+    @discardableResult
+    static func box(_ p: SKNode, _ r: CGRect, _ c: NSColor, corner: CGFloat = 0) -> SKShapeNode {
+        let n = SKShapeNode(rect: r, cornerRadius: corner)
+        n.fillColor = c
+        n.strokeColor = .clear
+        p.addChild(n)
+        return n
+    }
+
+    @discardableResult
+    static func oval(_ p: SKNode, _ r: CGRect, _ c: NSColor) -> SKShapeNode {
+        let n = SKShapeNode(ellipseIn: r)
+        n.fillColor = c
+        n.strokeColor = .clear
+        p.addChild(n)
+        return n
+    }
+
+    static func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+
+    /// Arc drawn counterclockwise from a0 to a1 (angles in radians, 0 = right, π/2 = up)
+    static func arc(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, _ a0: CGFloat, _ a1: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        p.addArc(center: pt(cx, cy), radius: r, startAngle: a0, endAngle: a1, clockwise: false)
+        return p
+    }
+
+    static func line(_ a: CGPoint, _ b: CGPoint) -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: a)
+        p.addLine(to: b)
+        return p
+    }
+
+    static func poly(_ pts: [CGPoint], closed: Bool = true) -> CGPath {
+        let p = CGMutablePath()
+        p.addLines(between: pts)
+        if closed { p.closeSubpath() }
+        return p
+    }
+
+    static func heart(_ cx: CGFloat, _ cy: CGFloat, _ s: CGFloat) -> CGPath {
+        let p = CGMutablePath()
+        p.move(to: pt(cx, cy - s * 0.9))
+        p.addCurve(to: pt(cx - s, cy + s * 0.15), control1: pt(cx - s * 0.4, cy - s * 0.5), control2: pt(cx - s, cy - s * 0.3))
+        p.addArc(center: pt(cx - s * 0.5, cy + s * 0.15), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+        p.addArc(center: pt(cx + s * 0.5, cy + s * 0.15), radius: s * 0.5, startAngle: .pi, endAngle: 0, clockwise: true)
+        p.addCurve(to: pt(cx, cy - s * 0.9), control1: pt(cx + s, cy - s * 0.3), control2: pt(cx + s * 0.4, cy - s * 0.5))
+        p.closeSubpath()
+        return p
+    }
+
+    static func star(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, points: Int = 5, inner: CGFloat = 0.45) -> CGPath {
+        var pts: [CGPoint] = []
+        for k in 0..<(points * 2) {
+            let a = CGFloat.pi / 2 + CGFloat(k) * .pi / CGFloat(points)
+            let rr = k % 2 == 0 ? r : r * inner
+            pts.append(pt(cx + cos(a) * rr, cy + sin(a) * rr))
+        }
+        return poly(pts)
+    }
+
+    static func spiral(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, turns: CGFloat = 2.5) -> CGPath {
+        var pts: [CGPoint] = []
+        let n = 40
+        for k in 0...n {
+            let f = CGFloat(k) / CGFloat(n)
+            let a = f * turns * 2 * .pi
+            pts.append(pt(cx + cos(a) * r * f, cy + sin(a) * r * f))
+        }
+        return poly(pts, closed: false)
+    }
+
+    /// A little five-petal flower
+    static func flower(_ p: SKNode, _ x: CGFloat, _ y: CGFloat, _ r: CGFloat, _ c: NSColor) {
+        for k in 0..<5 {
+            let a = CGFloat(k) * 2 * .pi / 5
+            dot(p, x + cos(a) * r * 0.55, y + sin(a) * r * 0.55, r * 0.45, c)
+        }
+        dot(p, x, y, r * 0.35, gold)
+    }
+
+    // MARK: Little animations
+
+    static func forever(_ n: SKNode, _ a: [SKAction]) {
+        for x in a { x.timingMode = .easeInEaseOut }
+        n.run(.repeatForever(.sequence(a)))
+    }
+    static func twinkle(_ n: SKNode, _ d: TimeInterval) {
+        n.run(.sequence([.wait(forDuration: Double.random(in: 0...d)),
+                         .repeatForever(.sequence([.fadeAlpha(to: 0.25, duration: d), .fadeAlpha(to: 1, duration: d)]))]))
+    }
+    static func bob(_ n: SKNode, _ dy: CGFloat, _ d: TimeInterval) {
+        forever(n, [.moveBy(x: 0, y: dy, duration: d), .moveBy(x: 0, y: -dy, duration: d)])
+    }
+    static func swing(_ n: SKNode, _ a: CGFloat, _ d: TimeInterval) {
+        let base = n.zRotation
+        forever(n, [.rotate(toAngle: base + a, duration: d, shortestUnitArc: true),
+                    .rotate(toAngle: base - a, duration: d, shortestUnitArc: true)])
+    }
+    static func pulse(_ n: SKNode, _ s: CGFloat, _ d: TimeInterval) {
+        forever(n, [.scale(to: s, duration: d), .scale(to: 1, duration: d)])
+    }
+
+    // MARK: Face parts (head center is 0,0 and its radius is R)
+
+    static let eyeX: CGFloat = 0.3, eyeY: CGFloat = 0.22
+
+    static func coalEyes(_ h: SKNode, _ R: CGFloat, size k: CGFloat = 1) {
+        for sx in [-1.0, 1.0] as [CGFloat] { dot(h, sx * R * eyeX, R * eyeY, R * 0.09 * k) }
+    }
+
+    /// Round coal eye with a little white shine
+    static func sparkleEye(_ h: SKNode, _ R: CGFloat, _ sx: CGFloat, size k: CGFloat = 1) {
+        dot(h, sx * R * eyeX, R * eyeY, R * 0.12 * k)
+        dot(h, sx * R * eyeX - R * 0.035 * k, R * eyeY + R * 0.04 * k, R * 0.04 * k, white)
+    }
+    static func sparkleEyes(_ h: SKNode, _ R: CGFloat, size k: CGFloat = 1) {
+        sparkleEye(h, R, -1, size: k)
+        sparkleEye(h, R, 1, size: k)
+    }
+
+    /// Closed, smiling eye: ^
+    static func happyEye(_ h: SKNode, _ R: CGFloat, _ sx: CGFloat) {
+        stroke(h, arc(sx * R * eyeX, R * (eyeY - 0.06), R * 0.11, 0.4, .pi - 0.4), coal, R * 0.06)
+    }
+
+    /// Closed, sleepy eye: ‿
+    static func sleepyEye(_ h: SKNode, _ R: CGFloat, _ sx: CGFloat) {
+        stroke(h, arc(sx * R * eyeX, R * (eyeY + 0.06), R * 0.11, .pi + 0.4, 2 * .pi - 0.4), coal, R * 0.06)
+    }
+
+    static func googlyEyes(_ h: SKNode, _ R: CGFloat) {
+        let look = pt(rnd(-0.05, 0.05) * R, rnd(-0.05, 0.03) * R)   // every googly snowman looks somewhere else
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let ring = dot(h, sx * R * eyeX, R * eyeY, R * 0.15, white)
+            ring.strokeColor = coal
+            ring.lineWidth = max(0.8, R * 0.03)
+            dot(h, sx * R * eyeX + look.x, R * eyeY + look.y, R * 0.07)
+        }
+    }
+
+    static func heartEyes(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let e = SKNode()
+            e.position = pt(sx * R * eyeX, R * eyeY)
+            fill(e, heart(0, 0, R * 0.12), rgb(0.88, 0.12, 0.22))
+            h.addChild(e)
+            pulse(e, 1.12, 0.35)
+        }
+    }
+
+    static func starEyes(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            fill(h, star(sx * R * eyeX, R * eyeY, R * 0.15), gold, outline: rgb(0.6, 0.4, 0.05), width: R * 0.02)
+        }
+    }
+
+    static func spiralEyes(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let n = SKNode()
+            n.position = pt(sx * R * eyeX, R * eyeY)
+            stroke(n, spiral(0, 0, R * 0.13), coal, R * 0.035)
+            n.run(.repeatForever(.rotate(byAngle: -sx * 2 * .pi, duration: 1.6)))
+            h.addChild(n)
+        }
+    }
+
+    static func sunglasses(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            box(h, CGRect(x: sx * R * eyeX - R * 0.2, y: R * (eyeY - 0.12), width: R * 0.4, height: R * 0.24), coal, corner: R * 0.08)
+            dot(h, sx * R * eyeX - R * 0.1, R * (eyeY + 0.04), R * 0.035, rgb(1, 1, 1, 0.6))
+        }
+        stroke(h, line(pt(-R * 0.1, R * (eyeY + 0.04)), pt(R * 0.1, R * (eyeY + 0.04))), coal, R * 0.05)
+    }
+
+    /// Eyes half closed: -_-
+    static func flatEyes(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let c = pt(sx * R * eyeX, R * eyeY)
+            let p = CGMutablePath()
+            p.addArc(center: c, radius: R * 0.09, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+            p.closeSubpath()
+            fill(h, p, coal)
+            stroke(h, line(pt(c.x - R * 0.14, c.y), pt(c.x + R * 0.14, c.y)), coal, R * 0.05)
+        }
+    }
+
+    /// Half-closed eyes glancing to one side
+    static func sideEyes(_ h: SKNode, _ R: CGFloat) {
+        let look: CGFloat = Bool.random() ? 1 : -1
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let c = pt(sx * R * eyeX + look * R * 0.05, R * (eyeY - 0.02))
+            let p = CGMutablePath()
+            p.addArc(center: c, radius: R * 0.1, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+            p.closeSubpath()
+            fill(h, p, coal)
+            stroke(h, line(pt(sx * R * eyeX - R * 0.15, c.y + R * 0.01), pt(sx * R * eyeX + R * 0.15, c.y + R * 0.01)), coal, R * 0.05)
+        }
+    }
+
+    /// Big shiny cartoon eyes
+    static func bigShinyEyes(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let x = sx * R * eyeX
+            oval(h, CGRect(x: x - R * 0.14, y: R * (eyeY - 0.17), width: R * 0.28, height: R * 0.36), coal)
+            dot(h, x - R * 0.05, R * (eyeY + 0.07), R * 0.06, white)
+            dot(h, x + R * 0.05, R * (eyeY - 0.07), R * 0.03, white)
+        }
+    }
+
+    /// tilt > 0: angry (inner ends down), tilt < 0: worried (inner ends up), 0: raised in surprise
+    static func brows(_ h: SKNode, _ R: CGFloat, tilt: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let y = R * (eyeY + 0.2)
+            if tilt == 0 {
+                stroke(h, arc(sx * R * eyeX, R * (eyeY + 0.08), R * 0.16, 0.6, .pi - 0.6), coal, R * 0.045)
+            } else {
+                stroke(h, line(pt(sx * R * 0.14, y - tilt * R * 0.08), pt(sx * R * 0.44, y + tilt * R * 0.08)), coal, R * 0.06)
+            }
+        }
+    }
+
+    static func blush(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            oval(h, CGRect(x: sx * R * 0.52 - R * 0.13, y: -R * 0.12, width: R * 0.26, height: R * 0.16), blushColor)
+        }
+    }
+
+    static func tears(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let x = sx * R * 0.46
+            let p = CGMutablePath()
+            p.move(to: pt(x, R * 0.12))
+            p.addQuadCurve(to: pt(x, -R * 0.08), control: pt(x + sx * R * 0.12, -R * 0.02))
+            p.addQuadCurve(to: pt(x, R * 0.12), control: pt(x - sx * R * 0.1, -R * 0.02))
+            let t = fill(h, p, rgb(0.45, 0.70, 1.0, 0.9))
+            forever(t, [.moveBy(x: 0, y: -R * 0.08, duration: 0.5), .moveBy(x: 0, y: R * 0.08, duration: 0.01)])
+        }
+    }
+
+    /// Carrot nose; dir = 1 points right, -1 left; droop tips it downwards
+    static func carrot(_ h: SKNode, _ R: CGFloat, length: CGFloat = 0.75, dir: CGFloat = 1, droop: CGFloat = 0) {
+        let n = SKNode()
+        n.name = "nose"
+        n.xScale = dir
+        n.zRotation = -droop * dir
+        n.position = pt(0, -R * 0.03)
+        fill(n, poly([pt(R * 0.02, R * 0.09), pt(R * length, 0), pt(R * 0.02, -R * 0.09)]), carrotColor)
+        for k in 1...2 {   // a couple of little ridges make it look like a real carrot
+            let x = R * length * CGFloat(k) * 0.3
+            let half = R * 0.09 * (1 - x / (R * length))
+            stroke(n, line(pt(x, half * 0.9), pt(x + R * 0.03, half * 0.2)), rgb(0.80, 0.38, 0.08), R * 0.025)
+        }
+        h.addChild(n)
+    }
+
+    static func buttonNose(_ h: SKNode, _ R: CGFloat, _ c: NSColor) {
+        let n = SKNode()
+        n.name = "nose"
+        dot(n, 0, -R * 0.02, R * 0.1, c)
+        dot(n, -R * 0.03, R * 0.01, R * 0.03, rgb(1, 1, 1, 0.6))
+        h.addChild(n)
+    }
+
+    /// The classic mouth: a curve of little coal pieces
+    static func coalSmile(_ h: SKNode, _ R: CGFloat) {
+        for k in 0..<5 {
+            let a = CGFloat.pi * (1.2 + 0.15 * CGFloat(k))
+            dot(h, cos(a) * R * 0.42, sin(a) * R * 0.42 - R * 0.05, R * 0.05)
+        }
+    }
+
+    static func grin(_ h: SKNode, _ R: CGFloat, width w: CGFloat = 1) {
+        stroke(h, arc(0, -R * 0.08, R * 0.32 * w, .pi + 0.55, 2 * .pi - 0.55), coal, R * 0.065)
+    }
+
+    /// Wide open, laughing mouth with a tongue
+    static func laugh(_ h: SKNode, _ R: CGFloat) {
+        let p = CGMutablePath()
+        p.addArc(center: pt(0, -R * 0.2), radius: R * 0.3, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+        p.closeSubpath()
+        fill(h, p, mouthDark)
+        oval(h, CGRect(x: -R * 0.14, y: -R * 0.47, width: R * 0.28, height: R * 0.16), pink)
+    }
+
+    static func ohMouth(_ h: SKNode, _ R: CGFloat, size k: CGFloat = 1) {
+        let o = oval(h, CGRect(x: -R * 0.09 * k, y: -R * (0.33 + 0.11 * k), width: R * 0.18 * k, height: R * 0.22 * k), mouthDark)
+        o.strokeColor = coal
+        o.lineWidth = max(0.8, R * 0.03)
+    }
+
+    static func smirk(_ h: SKNode, _ R: CGFloat) {
+        stroke(h, arc(R * 0.08, -R * 0.12, R * 0.24, .pi * 1.35, .pi * 1.92), coal, R * 0.06)
+    }
+
+    static func frown(_ h: SKNode, _ R: CGFloat) {
+        stroke(h, arc(0, -R * 0.58, R * 0.26, .pi * 0.25, .pi * 0.75), coal, R * 0.065)
+    }
+
+    static func flatMouth(_ h: SKNode, _ R: CGFloat) {
+        stroke(h, line(pt(-R * 0.17, -R * 0.33), pt(R * 0.17, -R * 0.33)), coal, R * 0.055)
+    }
+
+    static func wavyMouth(_ h: SKNode, _ R: CGFloat) {
+        var pts: [CGPoint] = []
+        for k in 0...6 { pts.append(pt(-R * 0.24 + R * 0.08 * CGFloat(k), -R * 0.32 + (k % 2 == 0 ? 0 : R * 0.05))) }
+        stroke(h, poly(pts, closed: false), coal, R * 0.05)
+    }
+
+    static func tongueOut(_ h: SKNode, _ R: CGFloat) {
+        box(h, CGRect(x: R * 0.02, y: -R * 0.5, width: R * 0.17, height: R * 0.2), pink, corner: R * 0.08)
+        grin(h, R)
+    }
+
+    static func kiss(_ h: SKNode, _ R: CGFloat) {
+        dot(h, 0, -R * 0.3, R * 0.075, rgb(0.90, 0.25, 0.35))
+        let hp = fill(h, heart(R * 0.32, -R * 0.38, R * 0.07), rgb(0.95, 0.30, 0.40))
+        forever(hp, [.moveBy(x: R * 0.06, y: R * 0.1, duration: 0.8), .moveBy(x: -R * 0.06, y: -R * 0.1, duration: 0.8)])
+    }
+
+    static func buckTeeth(_ h: SKNode, _ R: CGFloat) {
+        grin(h, R)
+        for x in [-0.085, 0.005] as [CGFloat] {
+            let t = box(h, CGRect(x: R * x, y: -R * 0.52, width: R * 0.08, height: R * 0.13), white, corner: R * 0.02)
+            t.strokeColor = coal
+            t.lineWidth = max(0.6, R * 0.02)
+        }
+    }
+
+    static func fangs(_ h: SKNode, _ R: CGFloat) {
+        grin(h, R)
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let x = sx * R * 0.12, y = -R * 0.375
+            let f = fill(h, poly([pt(x - R * 0.05, y), pt(x + R * 0.05, y), pt(x, y - R * 0.14)]), white)
+            f.strokeColor = coal
+            f.lineWidth = max(0.5, R * 0.015)
+        }
+    }
+
+    static func toothyGrin(_ h: SKNode, _ R: CGFloat) {
+        let p = CGMutablePath()
+        p.move(to: pt(-R * 0.32, -R * 0.2))
+        p.addLine(to: pt(R * 0.32, -R * 0.2))
+        p.addArc(center: pt(0, -R * 0.2), radius: R * 0.32, startAngle: 0, endAngle: .pi, clockwise: true)
+        p.closeSubpath()
+        fill(h, p, white, outline: coal, width: R * 0.04)
+        stroke(h, line(pt(-R * 0.29, -R * 0.32), pt(R * 0.29, -R * 0.32)), coal, R * 0.025)
+        for x in [-0.2, -0.07, 0.07, 0.2] as [CGFloat] {
+            stroke(h, line(pt(R * x, -R * 0.2), pt(R * x, -R * 0.44)), coal, R * 0.025)
+        }
+    }
+
+    /// A cute "w" mouth
+    static func catMouth(_ h: SKNode, _ R: CGFloat) {
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            stroke(h, arc(sx * R * 0.07, -R * 0.27, R * 0.07, .pi, 2 * .pi), coal, R * 0.045)
+        }
+    }
+
+    // MARK: Faces
+
+    static let faceCount = 24
+
+    static func face(_ i: Int, on h: SKNode, R: CGFloat) {
+        let dir: CGFloat = Bool.random() ? 1 : -1      // carrot points left or right
+        let red = rgb(0.85, 0.15, 0.18)
+        switch i {
+        case 0:   // classic
+            coalEyes(h, R); carrot(h, R, dir: dir); coalSmile(h, R)
+        case 1:   // cheerful
+            sparkleEyes(h, R); carrot(h, R, length: 0.6, dir: dir); grin(h, R); blush(h, R)
+        case 2:   // laughing
+            happyEye(h, R, -1); happyEye(h, R, 1); carrot(h, R, length: 0.6, dir: dir); laugh(h, R)
+        case 3:   // winking
+            dot(h, -R * eyeX, R * eyeY, R * 0.1); happyEye(h, R, 1); carrot(h, R, length: 0.7, dir: dir); smirk(h, R)
+        case 4:   // sleepy
+            sleepyEye(h, R, -1); sleepyEye(h, R, 1); carrot(h, R, length: 0.65, dir: dir, droop: 0.35); ohMouth(h, R, size: 0.7)
+        case 5:   // surprised
+            sparkleEyes(h, R, size: 1.25); brows(h, R, tilt: 0); carrot(h, R, length: 0.5, dir: dir); ohMouth(h, R)
+        case 6:   // grumpy
+            coalEyes(h, R); brows(h, R, tilt: 1); carrot(h, R, length: 0.7, dir: dir, droop: 0.2); frown(h, R)
+        case 7:   // shy
+            coalEyes(h, R, size: 0.8); blush(h, R); buttonNose(h, R, pink); grin(h, R, width: 0.6)
+        case 8:   // cool
+            sunglasses(h, R); carrot(h, R, length: 0.8, dir: dir); smirk(h, R)
+        case 9:   // in love
+            heartEyes(h, R); carrot(h, R, length: 0.6, dir: dir); grin(h, R); blush(h, R)
+        case 10:  // silly
+            googlyEyes(h, R); carrot(h, R, length: 0.9, dir: dir); tongueOut(h, R)
+        case 11:  // worried
+            coalEyes(h, R); brows(h, R, tilt: -1); carrot(h, R, length: 0.6, dir: dir, droop: 0.15); wavyMouth(h, R)
+        case 12:  // blowing a kiss
+            happyEye(h, R, -1); happyEye(h, R, 1); blush(h, R); buttonNose(h, R, red); kiss(h, R)
+        case 13:  // goofy
+            googlyEyes(h, R); buttonNose(h, R, red); laugh(h, R)
+        case 14:  // starstruck
+            starEyes(h, R); carrot(h, R, length: 0.65, dir: dir); laugh(h, R)
+        case 15:  // dizzy (the spirals spin)
+            spiralEyes(h, R); carrot(h, R, length: 0.6, dir: dir, droop: 0.3); wavyMouth(h, R)
+        case 16:  // laughing so hard it cries
+            happyEye(h, R, -1); happyEye(h, R, 1); tears(h, R); carrot(h, R, length: 0.6, dir: dir); laugh(h, R)
+        case 17:  // unimpressed
+            flatEyes(h, R); carrot(h, R, length: 0.7, dir: dir); flatMouth(h, R)
+        case 18:  // buck teeth
+            sparkleEyes(h, R, size: 0.9); carrot(h, R, length: 0.55, dir: dir); buckTeeth(h, R); blush(h, R)
+        case 19:  // vampire
+            sparkleEyes(h, R); brows(h, R, tilt: 1); carrot(h, R, length: 0.6, dir: dir); fangs(h, R)
+        case 20:  // big toothy grin
+            coalEyes(h, R, size: 1.1); brows(h, R, tilt: 0); carrot(h, R, length: 0.7, dir: dir); toothyGrin(h, R)
+        case 21:  // mismatched eyes
+            sparkleEye(h, R, -1, size: 1.3); dot(h, R * eyeX, R * eyeY, R * 0.06); carrot(h, R, length: 0.8, dir: dir); tongueOut(h, R)
+        case 22:  // cute
+            bigShinyEyes(h, R); blush(h, R); buttonNose(h, R, pink); catMouth(h, R)
+        default:  // side-eye
+            sideEyes(h, R); carrot(h, R, length: 0.7, dir: dir); smirk(h, R)
+        }
+    }
+
+    static func extra(_ e: FaceExtra, on h: SKNode, R: CGFloat) {
+        let n = SKNode()
+        n.zPosition = 0.2
+        switch e {
+        case .mustache(let c):
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let side = SKNode()
+                side.xScale = sx
+                let p = CGMutablePath()
+                p.move(to: pt(0, -R * 0.1))
+                p.addQuadCurve(to: pt(R * 0.36, -R * 0.13), control: pt(R * 0.18, -R * 0.02))
+                p.addQuadCurve(to: pt(R * 0.46, R * 0.0), control: pt(R * 0.5, -R * 0.16))      // curl
+                p.addQuadCurve(to: pt(R * 0.3, -R * 0.24), control: pt(R * 0.45, -R * 0.28))
+                p.addQuadCurve(to: pt(0, -R * 0.2), control: pt(R * 0.15, -R * 0.2))
+                p.closeSubpath()
+                fill(side, p, c)
+                n.addChild(side)
+            }
+        case .beard(let c):
+            let p = CGMutablePath()
+            p.move(to: pt(-R * 0.78, -R * 0.02))
+            p.addQuadCurve(to: pt(0, -R * 1.75), control: pt(-R * 0.85, -R * 1.0))
+            p.addQuadCurve(to: pt(R * 0.78, -R * 0.02), control: pt(R * 0.85, -R * 1.0))
+            p.addQuadCurve(to: pt(-R * 0.78, -R * 0.02), control: pt(0, -R * 0.75))
+            p.closeSubpath()
+            fill(n, p, c)
+            let shade = c.blended(withFraction: 0.2, of: .black) ?? c
+            for x in [-0.4, -0.15, 0.1, 0.35] as [CGFloat] {
+                let q = CGMutablePath()
+                q.move(to: pt(R * x, -R * 0.6))
+                q.addQuadCurve(to: pt(R * x * 0.4, -R * 1.4), control: pt(R * (x + 0.1), -R * 1.0))
+                stroke(n, q, shade, R * 0.03)
+            }
+        case .eyepatch:
+            stroke(n, line(pt(-R * 0.95, R * 0.38), pt(R * 0.9, R * 0.68)), coal, R * 0.04)
+            oval(n, CGRect(x: -R * eyeX - R * 0.17, y: R * eyeY - R * 0.15, width: R * 0.34, height: R * 0.3), coal)
+        case .monocle:
+            let ring = dot(n, R * eyeX, R * eyeY, R * 0.17, rgb(0.8, 0.9, 1.0, 0.25))
+            ring.strokeColor = gold
+            ring.lineWidth = max(0.8, R * 0.035)
+            let q = CGMutablePath()
+            q.move(to: pt(R * (eyeX + 0.12), R * (eyeY - 0.12)))
+            q.addQuadCurve(to: pt(R * 0.55, -R * 0.95), control: pt(R * 0.7, -R * 0.3))
+            stroke(n, q, gold, R * 0.02)
+        case .glasses:
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let ring = dot(n, sx * R * eyeX, R * eyeY, R * 0.17, rgb(0.8, 0.9, 1.0, 0.2))
+                ring.strokeColor = rgb(0.2, 0.2, 0.25)
+                ring.lineWidth = max(0.8, R * 0.04)
+            }
+            stroke(n, arc(0, R * (eyeY - 0.03), R * 0.13, 0.6, .pi - 0.6), rgb(0.2, 0.2, 0.25), R * 0.035)
+        case .redNose:
+            h.children.filter { $0.name == "nose" }.forEach { $0.removeFromParent() }
+            let glow = dot(n, 0, -R * 0.02, R * 0.3, rgb(1, 0.2, 0.2, 0.25))
+            pulse(glow, 1.35, 0.6)
+            dot(n, 0, -R * 0.02, R * 0.15, rgb(0.92, 0.08, 0.1))
+            dot(n, -R * 0.05, R * 0.03, R * 0.045, rgb(1, 1, 1, 0.7))
+        }
+        h.addChild(n)
+    }
+
+    // MARK: Outfits
+
+    static let outfitCount = 32
+
+    static func outfit(_ i: Int) -> Outfit {
+        let red = rgb(0.82, 0.16, 0.18), green = rgb(0.13, 0.55, 0.30), blue = rgb(0.20, 0.42, 0.85)
+        let yellow = rgb(1.0, 0.80, 0.25), purple = rgb(0.52, 0.28, 0.72), teal = rgb(0.10, 0.62, 0.62)
+        let pinkC = rgb(0.95, 0.50, 0.68), black = rgb(0.10, 0.10, 0.12), grey = rgb(0.45, 0.45, 0.50)
+        let brown = rgb(0.45, 0.30, 0.18), navy = rgb(0.12, 0.18, 0.40), orange = rgb(1.0, 0.50, 0.10)
+        let ginger = rgb(0.85, 0.42, 0.15), beardWhite = rgb(0.96, 0.96, 0.98)
+        switch i {
+        case 0:  return Outfit(hat: .topHat(black, band: red, holly: true), neck: .scarf(red, stripes: nil))
+        case 1:  return Outfit(hat: .beanie(red, cuff: white, pompom: white), neck: .scarf(green, stripes: white), mittens: red)
+        case 2:  return Outfit(hat: .santa, buttons: red, mittens: red, item: .candyCane, extras: [.beard(beardWhite), .mustache(beardWhite)])
+        case 3:  return Outfit(hat: .topHat(black, band: grey, holly: false), neck: .bowTie(red), extras: [.monocle, .mustache(black)])
+        case 4:  return Outfit(hat: .earmuffs(pinkC, band: grey), neck: .scarf(blue, stripes: white), mittens: pinkC, item: .lollipop(pinkC))
+        case 5:  return Outfit(hat: .bowler(black), neck: .bowTie(green), extras: [.mustache(brown)])
+        case 6:  return Outfit(hat: .beanie(blue, cuff: yellow, pompom: yellow), neck: .scarf(yellow, stripes: blue), buttons: blue, mittens: blue)
+        case 7:  return Outfit(hat: .crown, neck: .pearls, buttons: gold, back: .royalCape, item: .wand)
+        case 8:  return Outfit(neck: .scarf(red, stripes: nil))
+        case 9:  return Outfit(hat: .beanie(green, cuff: red, pompom: red), neck: .scarf(red, stripes: green), buttons: red, mittens: green, item: .candyCane)
+        case 10: return Outfit(hat: .topHat(purple, band: teal, holly: false), neck: .scarf(teal, stripes: purple), mittens: teal, item: .lantern)
+        case 11: return Outfit(hat: .earmuffs(white, band: red), neck: .bowTie(red), buttons: red, mittens: white)
+        case 12: return Outfit(hat: .wizard(navy), back: .cape(purple, edge: gold), item: .wand, extras: [.beard(beardWhite), .mustache(beardWhite)])
+        case 13: return Outfit(hat: .pirate, neck: .bandana(red), item: .cutlass, extras: [.eyepatch])
+        case 14: return Outfit(hat: .viking, back: .fur, extras: [.beard(ginger), .mustache(ginger)])
+        case 15: return Outfit(hat: .chef, neck: .bandana(red), item: .spoon, extras: [.mustache(black)])
+        case 16: return Outfit(hat: .party(pinkC, dots: yellow), neck: .lights, item: .balloon(red))
+        case 17: return Outfit(hat: .cowboy(brown), neck: .bandana(blue), mittens: brown, extras: [.mustache(brown)])
+        case 18: return Outfit(hat: .propeller, neck: .scarf(red, stripes: yellow), item: .lollipop(teal), extras: [.glasses])
+        case 19: return Outfit(hat: .gradCap, neck: .necktie(blue), item: .scroll, extras: [.glasses])
+        case 20: return Outfit(hat: .witch, back: .cape(black, edge: purple), item: .broom)
+        case 21: return Outfit(hat: .antlers, neck: .bells, mittens: brown, extras: [.redNose])
+        case 22: return Outfit(hat: .halo, neck: .pearls, back: .wings)
+        case 23: return Outfit(hat: .unicorn, neck: .lei, item: .balloon(purple))
+        case 24: return Outfit(hat: .flowerCrown, neck: .lei, mittens: yellow, item: .lollipop(orange))
+        case 25: return Outfit(hat: .trafficCone, neck: .necktie(orange), item: .lantern, extras: [.mustache(black)])
+        case 26: return Outfit(hat: .jester, neck: .ruff, buttons: gold, item: .flag(purple))
+        case 27: return Outfit(hat: .astronaut, neck: .medal, mittens: white, item: .flag(red))
+        case 28: return Outfit(hat: .sailor, neck: .necktie(navy), buttons: navy, extras: [.mustache(black)])
+        case 29: return Outfit(neck: .bowTie(red), buttons: red, back: .cape(black, edge: red))
+        case 30: return Outfit(neck: .medal, mittens: blue, back: .cape(red, edge: gold))
+        default: return Outfit(hat: .topHat(green, band: red, holly: true), neck: .scarf(red, stripes: white), mittens: red, item: .lantern)
+        }
+    }
+
+    // MARK: Hats
+
+    static func hat(_ hat: Hat, on h: SKNode, R: CGFloat) {
+        let n = SKNode()
+        n.zPosition = 0.3
+        n.zRotation = rnd(-0.1, 0.1)    // hats sit a little crooked
+        switch hat {
+        case .none:
+            return
+
+        case .topHat(let c, let band, let holly):
+            box(n, CGRect(x: -R * 0.5, y: R * 0.8, width: R, height: R * 0.9), c, corner: R * 0.05)
+            box(n, CGRect(x: -R * 0.5, y: R * 0.86, width: R, height: R * 0.17), band)
+            box(n, CGRect(x: -R * 0.38, y: R * 1.5, width: R * 0.12, height: R * 0.12), rgb(1, 1, 1, 0.15))   // shine
+            box(n, CGRect(x: -R * 0.8, y: R * 0.72, width: R * 1.6, height: R * 0.16), c, corner: R * 0.07)
+            if holly {
+                for a in [-0.5, 0.5] as [CGFloat] {
+                    let leaf = oval(n, CGRect(x: -R * 0.03, y: -R * 0.07, width: R * 0.3, height: R * 0.14), rgb(0.1, 0.5, 0.2))
+                    leaf.position = pt(R * 0.25, R * 0.95)
+                    leaf.zRotation = a
+                }
+                for (x, y) in [(0.24, 0.98), (0.31, 0.93), (0.22, 0.9)] as [(CGFloat, CGFloat)] {
+                    dot(n, R * x, R * y, R * 0.05, rgb(0.9, 0.1, 0.15))
+                }
+            }
+
+        case .beanie(let c, let cuff, let pom):
+            let dome = CGMutablePath()
+            dome.addArc(center: pt(0, R * 0.42), radius: R * 0.86, startAngle: 0, endAngle: .pi, clockwise: false)
+            dome.closeSubpath()
+            fill(n, dome, c)
+            for x in [-0.45, -0.15, 0.15, 0.45] as [CGFloat] {     // knit ribs
+                stroke(n, line(pt(R * x, R * 0.55), pt(R * x * 0.8, R * 1.1)), c.blended(withFraction: 0.2, of: .black) ?? c, R * 0.03)
+            }
+            box(n, CGRect(x: -R * 0.93, y: R * 0.3, width: R * 1.86, height: R * 0.27), cuff, corner: R * 0.12)
+            let pomNode = SKNode()
+            pomNode.position = pt(0, R * 1.32)
+            for k in 0..<7 {
+                let a = CGFloat(k) * 2 * .pi / 7
+                dot(pomNode, cos(a) * R * 0.1, sin(a) * R * 0.1, R * 0.13, pom)
+            }
+            dot(pomNode, 0, 0, R * 0.14, pom)
+            n.addChild(pomNode)
+            swing(pomNode, 0.25, 0.8)
+
+        case .santa:
+            let p = CGMutablePath()
+            p.move(to: pt(-R * 0.86, R * 0.45))
+            p.addCurve(to: pt(R * 1.05, R * 0.95), control1: pt(-R * 0.7, R * 1.55), control2: pt(R * 0.55, R * 1.6))
+            p.addCurve(to: pt(R * 0.86, R * 0.45), control1: pt(R * 0.9, R * 0.85), control2: pt(R * 0.88, R * 0.6))
+            p.closeSubpath()
+            fill(n, p, rgb(0.82, 0.12, 0.15))
+            for k in 0..<9 {     // fluffy fur trim
+                dot(n, -R * 0.88 + R * 0.22 * CGFloat(k), R * 0.45 + (k % 2 == 0 ? 0 : R * 0.03), R * 0.15, white)
+            }
+            let pom = dot(n, R * 1.05, R * 0.92, R * 0.19, white)
+            pulse(pom, 1.1, 0.7)
+
+        case .earmuffs(let c, let band):
+            stroke(n, arc(0, R * 0.12, R * 0.98, 0.3, .pi - 0.3), band, R * 0.1)
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                for k in 0..<8 {     // fluffy
+                    let a = CGFloat(k) * 2 * .pi / 8
+                    dot(n, sx * R * 0.93 + cos(a) * R * 0.16, R * 0.28 + sin(a) * R * 0.16, R * 0.13, c)
+                }
+                dot(n, sx * R * 0.93, R * 0.28, R * 0.18, c)
+            }
+
+        case .bowler(let c):
+            let dome = CGMutablePath()
+            dome.addArc(center: pt(0, R * 0.82), radius: R * 0.52, startAngle: 0, endAngle: .pi, clockwise: false)
+            dome.closeSubpath()
+            fill(n, dome, c)
+            box(n, CGRect(x: -R * 0.52, y: R * 0.82, width: R * 1.04, height: R * 0.1), rgb(0.35, 0.25, 0.18))
+            oval(n, CGRect(x: -R * 0.78, y: R * 0.74, width: R * 1.56, height: R * 0.16), c)
+            // a feather tucked into the band
+            let q = CGMutablePath()
+            q.move(to: pt(R * 0.35, R * 0.88))
+            q.addQuadCurve(to: pt(R * 0.75, R * 1.55), control: pt(R * 0.8, R * 1.0))
+            q.addQuadCurve(to: pt(R * 0.35, R * 0.88), control: pt(R * 0.45, R * 1.3))
+            let feather = fill(n, q, rgb(0.2, 0.6, 0.5))
+            swing(feather, 0.04, 1.2)
+
+        case .crown:
+            let base = R * 0.8, top = R * 1.35
+            fill(n, poly([pt(-R * 0.6, base), pt(-R * 0.6, top), pt(-R * 0.3, base + R * 0.28), pt(0, top + R * 0.1),
+                          pt(R * 0.3, base + R * 0.28), pt(R * 0.6, top), pt(R * 0.6, base)]),
+                 gold, outline: rgb(0.75, 0.5, 0.05), width: R * 0.03)
+            box(n, CGRect(x: -R * 0.6, y: base, width: R * 1.2, height: R * 0.14), rgb(0.95, 0.68, 0.12))
+            let gems = [rgb(0.85, 0.10, 0.20), rgb(0.20, 0.45, 0.95), rgb(0.20, 0.75, 0.40)]
+            for (k, x) in ([0, -0.33, 0.33] as [CGFloat]).enumerated() {
+                let g = dot(n, R * x, base + R * 0.07, R * 0.06, gems[k])
+                twinkle(g, 0.6)
+            }
+            for x in [-0.6, 0, 0.6] as [CGFloat] { dot(n, R * x, x == 0 ? top + R * 0.1 : top, R * 0.06, white) }
+
+        case .wizard(let c):
+            let p = CGMutablePath()
+            p.move(to: pt(-R * 0.72, R * 0.72))
+            p.addQuadCurve(to: pt(R * 0.55, R * 2.45), control: pt(-R * 0.2, R * 1.9))       // the tip flops over
+            p.addQuadCurve(to: pt(R * 0.72, R * 0.72), control: pt(R * 0.2, R * 1.6))
+            p.closeSubpath()
+            fill(n, p, c)
+            oval(n, CGRect(x: -R * 1.1, y: R * 0.6, width: R * 2.2, height: R * 0.26), c.blended(withFraction: 0.15, of: .black) ?? c)
+            box(n, CGRect(x: -R * 0.68, y: R * 0.74, width: R * 1.36, height: R * 0.12), gold)
+            // moon and stars that twinkle
+            dot(n, -R * 0.12, R * 1.25, R * 0.16, gold)
+            dot(n, -R * 0.05, R * 1.29, R * 0.15, c)
+            for (x, y, s) in [(0.25, 1.1, 0.1), (0.05, 1.65, 0.08), (-0.35, 0.98, 0.07), (0.35, 1.9, 0.07)] as [(CGFloat, CGFloat, CGFloat)] {
+                twinkle(fill(n, star(R * x, R * y, R * s), gold), 0.7)
+            }
+
+        case .pirate:
+            let dome = CGMutablePath()
+            dome.addArc(center: pt(0, R * 0.72), radius: R * 0.62, startAngle: 0, endAngle: .pi, clockwise: false)
+            dome.closeSubpath()
+            fill(n, dome, rgb(0.1, 0.1, 0.12))
+            let brim = CGMutablePath()
+            brim.move(to: pt(-R * 1.1, R * 1.15))
+            brim.addQuadCurve(to: pt(R * 1.1, R * 1.15), control: pt(0, R * 0.75))
+            brim.addQuadCurve(to: pt(-R * 1.1, R * 1.15), control: pt(0, R * 0.35))
+            brim.closeSubpath()
+            fill(n, brim, rgb(0.12, 0.12, 0.14), outline: gold, width: R * 0.04)
+            // skull and crossbones
+            stroke(n, line(pt(-R * 0.2, R * 0.68), pt(R * 0.2, R * 0.92)), white, R * 0.06)
+            stroke(n, line(pt(-R * 0.2, R * 0.92), pt(R * 0.2, R * 0.68)), white, R * 0.06)
+            dot(n, 0, R * 0.87, R * 0.14, white)
+            box(n, CGRect(x: -R * 0.08, y: R * 0.7, width: R * 0.16, height: R * 0.1), white, corner: R * 0.03)
+            dot(n, -R * 0.05, R * 0.88, R * 0.035)
+            dot(n, R * 0.05, R * 0.88, R * 0.035)
+            // big feather
+            let q = CGMutablePath()
+            q.move(to: pt(-R * 0.5, R * 1.0))
+            q.addQuadCurve(to: pt(-R * 1.0, R * 1.9), control: pt(-R * 1.2, R * 1.2))
+            q.addQuadCurve(to: pt(-R * 0.5, R * 1.0), control: pt(-R * 0.4, R * 1.6))
+            swing(fill(n, q, rgb(0.85, 0.15, 0.2)), 0.05, 1.0)
+
+        case .viking:
+            let dome = CGMutablePath()
+            dome.addArc(center: pt(0, R * 0.5), radius: R * 0.88, startAngle: 0, endAngle: .pi, clockwise: false)
+            dome.closeSubpath()
+            fill(n, dome, silver, outline: rgb(0.5, 0.52, 0.56), width: R * 0.03)
+            box(n, CGRect(x: -R * 0.07, y: R * 0.5, width: R * 0.14, height: R * 0.88), rgb(0.72, 0.55, 0.25))
+            box(n, CGRect(x: -R * 0.92, y: R * 0.4, width: R * 1.84, height: R * 0.2), rgb(0.72, 0.55, 0.25), corner: R * 0.05)
+            for k in 0..<7 { dot(n, -R * 0.75 + R * 0.25 * CGFloat(k), R * 0.5, R * 0.035, rgb(0.45, 0.35, 0.15)) }
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let horn = CGMutablePath()
+                horn.move(to: pt(sx * R * 0.72, R * 0.8))
+                horn.addQuadCurve(to: pt(sx * R * 1.35, R * 1.85), control: pt(sx * R * 1.55, R * 0.95))
+                horn.addQuadCurve(to: pt(sx * R * 0.55, R * 1.08), control: pt(sx * R * 1.1, R * 1.15))
+                horn.closeSubpath()
+                fill(n, horn, rgb(0.97, 0.93, 0.80), outline: rgb(0.7, 0.62, 0.45), width: R * 0.03)
+            }
+
+        case .chef:
+            box(n, CGRect(x: -R * 0.58, y: R * 0.68, width: R * 1.16, height: R * 0.62), white, corner: R * 0.05)
+            for (x, y, r) in [(-0.45, 1.4, 0.36), (0.45, 1.4, 0.36), (-0.2, 1.62, 0.4), (0.22, 1.6, 0.4), (0, 1.35, 0.4)] as [(CGFloat, CGFloat, CGFloat)] {
+                let puff = dot(n, R * x, R * y, R * r, white)
+                puff.strokeColor = rgb(0.85, 0.87, 0.9)
+                puff.lineWidth = max(0.6, R * 0.02)
+            }
+            for x in [-0.3, 0, 0.3] as [CGFloat] {
+                stroke(n, line(pt(R * x, R * 0.75), pt(R * x, R * 1.2)), rgb(0.85, 0.87, 0.9), R * 0.025)
+            }
+
+        case .party(let c, let dots):
+            fill(n, poly([pt(-R * 0.48, R * 0.75), pt(0, R * 2.0), pt(R * 0.48, R * 0.75)]), c)
+            for (x, y) in [(-0.2, 0.95), (0.18, 1.05), (-0.05, 1.3), (0.1, 1.6), (-0.25, 1.2)] as [(CGFloat, CGFloat)] {
+                dot(n, R * x, R * y, R * 0.06, dots)
+            }
+            box(n, CGRect(x: -R * 0.5, y: R * 0.72, width: R * 1.0, height: R * 0.08), dots, corner: R * 0.04)
+            // confetti bursting from the top
+            let burst = SKNode()
+            burst.position = pt(0, R * 2.0)
+            let colors = [rgb(1, 0.3, 0.4), rgb(0.3, 0.7, 1), rgb(1, 0.85, 0.2), rgb(0.4, 0.9, 0.5), rgb(0.8, 0.4, 1)]
+            for k in 0..<9 {
+                let a = CGFloat(k) / 8 * .pi
+                let c2 = colors[k % colors.count]
+                let bit = box(burst, CGRect(x: -R * 0.04, y: -R * 0.07, width: R * 0.08, height: R * 0.14), c2)
+                bit.position = pt(cos(a) * R * 0.28, sin(a) * R * 0.28)
+                bit.zRotation = a
+                twinkle(bit, 0.4)
+            }
+            n.addChild(burst)
+            burst.run(.repeatForever(.rotate(byAngle: .pi * 2, duration: 6)))
+
+        case .cowboy(let c):
+            let crown = CGMutablePath()
+            crown.move(to: pt(-R * 0.58, R * 0.78))
+            crown.addLine(to: pt(-R * 0.52, R * 1.5))
+            crown.addQuadCurve(to: pt(R * 0.52, R * 1.5), control: pt(0, R * 1.22))     // the dent on top
+            crown.addLine(to: pt(R * 0.58, R * 0.78))
+            crown.closeSubpath()
+            fill(n, crown, c)
+            box(n, CGRect(x: -R * 0.57, y: R * 0.82, width: R * 1.14, height: R * 0.14), rgb(0.2, 0.12, 0.08))
+            fill(n, star(0, R * 0.89, R * 0.11), silver)
+            let brim = CGMutablePath()
+            brim.move(to: pt(-R * 1.3, R * 1.05))
+            brim.addCurve(to: pt(R * 1.3, R * 1.05), control1: pt(-R * 1.0, R * 0.7), control2: pt(R * 1.0, R * 0.7))
+            brim.addCurve(to: pt(-R * 1.3, R * 1.05), control1: pt(R * 1.0, R * 0.5), control2: pt(-R * 1.0, R * 0.5))
+            brim.closeSubpath()
+            fill(n, brim, c.blended(withFraction: 0.1, of: .black) ?? c)
+
+        case .propeller:
+            let colors = [rgb(0.9, 0.2, 0.2), rgb(1, 0.8, 0.2), rgb(0.2, 0.5, 0.95), rgb(0.2, 0.75, 0.35)]
+            for k in 0..<4 {
+                let p = CGMutablePath()
+                p.move(to: pt(0, R * 0.42))
+                p.addArc(center: pt(0, R * 0.42), radius: R * 0.86, startAngle: CGFloat(k) * .pi / 4, endAngle: CGFloat(k + 1) * .pi / 4, clockwise: false)
+                p.closeSubpath()
+                fill(n, p, colors[k])
+            }
+            oval(n, CGRect(x: -R * 0.2, y: R * 0.32, width: R * 0.9, height: R * 0.18), rgb(0.2, 0.5, 0.95))   // little visor
+            stroke(n, line(pt(0, R * 1.25), pt(0, R * 1.5)), silver, R * 0.06)
+            let prop = SKNode()
+            prop.position = pt(0, R * 1.52)
+            oval(prop, CGRect(x: -R * 0.6, y: -R * 0.07, width: R * 0.6, height: R * 0.14), rgb(0.9, 0.2, 0.2))
+            oval(prop, CGRect(x: 0, y: -R * 0.07, width: R * 0.6, height: R * 0.14), rgb(0.2, 0.5, 0.95))
+            dot(prop, 0, 0, R * 0.06, gold)
+            n.addChild(prop)
+            prop.run(.repeatForever(.sequence([.scaleX(to: -1, duration: 0.09), .scaleX(to: 1, duration: 0.09)])))   // spins!
+
+        case .gradCap:
+            box(n, CGRect(x: -R * 0.55, y: R * 0.66, width: R * 1.1, height: R * 0.42), rgb(0.1, 0.1, 0.12), corner: R * 0.05)
+            fill(n, poly([pt(-R * 1.0, R * 1.12), pt(0, R * 1.36), pt(R * 1.0, R * 1.12), pt(0, R * 0.9)]), rgb(0.12, 0.12, 0.14))
+            dot(n, 0, R * 1.13, R * 0.06, gold)
+            let tassel = SKNode()
+            tassel.position = pt(0, R * 1.13)
+            stroke(tassel, poly([pt(0, 0), pt(R * 0.75, -R * 0.05), pt(R * 0.78, -R * 0.5)], closed: false), gold, R * 0.035)
+            box(tassel, CGRect(x: R * 0.72, y: -R * 0.72, width: R * 0.12, height: R * 0.24), gold, corner: R * 0.03)
+            n.addChild(tassel)
+            swing(tassel, 0.08, 0.9)
+
+        case .witch:
+            oval(n, CGRect(x: -R * 1.15, y: R * 0.62, width: R * 2.3, height: R * 0.26), rgb(0.15, 0.08, 0.2))
+            let p = CGMutablePath()
+            p.move(to: pt(-R * 0.6, R * 0.75))
+            p.addQuadCurve(to: pt(R * 0.75, R * 2.3), control: pt(-R * 0.25, R * 1.9))
+            p.addQuadCurve(to: pt(R * 0.6, R * 0.75), control: pt(R * 0.2, R * 1.5))
+            p.closeSubpath()
+            fill(n, p, rgb(0.18, 0.1, 0.25))
+            box(n, CGRect(x: -R * 0.58, y: R * 0.75, width: R * 1.16, height: R * 0.16), rgb(0.55, 0.25, 0.75))
+            let buckle = box(n, CGRect(x: -R * 0.13, y: R * 0.72, width: R * 0.26, height: R * 0.22), .clear)
+            buckle.strokeColor = gold
+            buckle.lineWidth = max(0.8, R * 0.04)
+            // a little spider dangling from the brim
+            let spider = SKNode()
+            spider.position = pt(-R * 0.95, R * 0.7)
+            stroke(spider, line(pt(0, 0), pt(0, -R * 0.45)), rgb(0.85, 0.85, 0.9, 0.8), R * 0.015)
+            dot(spider, 0, -R * 0.5, R * 0.07)
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                for k in 0..<3 {
+                    let y = -R * 0.46 - R * 0.04 * CGFloat(k)
+                    stroke(spider, line(pt(0, y), pt(sx * R * 0.13, y + R * 0.03 - R * 0.04 * CGFloat(k))), coal, R * 0.02)
+                }
+            }
+            n.addChild(spider)
+            bob(spider, -R * 0.15, 1.1)
+
+        case .antlers:
+            let brownA = rgb(0.5, 0.33, 0.18)
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let p = CGMutablePath()
+                p.move(to: pt(sx * R * 0.4, R * 0.85))
+                p.addQuadCurve(to: pt(sx * R * 0.95, R * 1.9), control: pt(sx * R * 0.9, R * 1.2))
+                p.move(to: pt(sx * R * 0.72, R * 1.3))
+                p.addLine(to: pt(sx * R * 1.15, R * 1.45))
+                p.move(to: pt(sx * R * 0.85, R * 1.6))
+                p.addLine(to: pt(sx * R * 1.25, R * 1.85))
+                p.move(to: pt(sx * R * 0.6, R * 1.1))
+                p.addLine(to: pt(sx * R * 0.5, R * 1.5))
+                stroke(n, p, brownA, R * 0.12)
+                // furry ears
+                let ear = oval(n, CGRect(x: -R * 0.1, y: -R * 0.22, width: R * 0.2, height: R * 0.44), rgb(0.6, 0.42, 0.25))
+                ear.position = pt(sx * R * 0.82, R * 0.62)
+                ear.zRotation = -sx * 1.0
+            }
+
+        case .halo:
+            let ring = SKNode()
+            ring.position = pt(0, R * 1.35)
+            let glow = oval(ring, CGRect(x: -R * 0.7, y: -R * 0.22, width: R * 1.4, height: R * 0.44), .clear)
+            glow.strokeColor = rgb(1, 0.9, 0.4, 0.35)
+            glow.lineWidth = max(2, R * 0.22)
+            let band = oval(ring, CGRect(x: -R * 0.6, y: -R * 0.15, width: R * 1.2, height: R * 0.3), .clear)
+            band.strokeColor = gold
+            band.lineWidth = max(1.2, R * 0.08)
+            n.addChild(ring)
+            bob(ring, R * 0.1, 1.0)
+            pulse(glow, 1.08, 0.8)
+
+        case .unicorn:
+            // rainbow mane down one side
+            let mane = [rgb(1, 0.3, 0.35), rgb(1, 0.6, 0.2), rgb(1, 0.88, 0.3), rgb(0.4, 0.85, 0.45), rgb(0.35, 0.6, 1), rgb(0.7, 0.45, 0.95)]
+            for (k, c) in mane.enumerated() {
+                let q = CGMutablePath()
+                let a = 0.75 + CGFloat(k) * 0.2
+                q.move(to: pt(cos(a) * R * 0.95, sin(a) * R * 0.95))
+                q.addQuadCurve(to: pt(-R * 1.05 - R * 0.05 * CGFloat(k), R * 0.1 - R * 0.18 * CGFloat(k)),
+                               control: pt(-R * 1.25, sin(a) * R * 0.9))
+                stroke(n, q, c, R * 0.12)
+            }
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                fill(n, poly([pt(sx * R * 0.35, R * 0.85), pt(sx * R * 0.55, R * 1.3), pt(sx * R * 0.65, R * 0.75)]), white,
+                     outline: rgb(0.85, 0.85, 0.9), width: R * 0.02)
+                fill(n, poly([pt(sx * R * 0.43, R * 0.87), pt(sx * R * 0.55, R * 1.15), pt(sx * R * 0.6, R * 0.82)]), pink)
+            }
+            fill(n, poly([pt(-R * 0.18, R * 0.85), pt(0, R * 1.95), pt(R * 0.18, R * 0.85)]), gold, outline: rgb(0.85, 0.6, 0.1), width: R * 0.025)
+            for k in 0..<4 {
+                let y = R * (0.98 + 0.22 * CGFloat(k))
+                let half = R * 0.18 * (1 - (y - R * 0.85) / (R * 1.1))
+                stroke(n, line(pt(-half, y - R * 0.06), pt(half, y + R * 0.04)), rgb(0.9, 0.6, 0.1), R * 0.025)
+            }
+            twinkle(fill(n, star(R * 0.25, R * 1.85, R * 0.09), white), 0.5)
+
+        case .flowerCrown:
+            let colors = [pink, white, rgb(0.7, 0.5, 0.95), rgb(1, 0.85, 0.3), rgb(1, 0.55, 0.3)]
+            for k in 0..<9 {
+                let a = CGFloat.pi * (0.22 + 0.07 * CGFloat(k))
+                let x = cos(a) * R * 0.92, y = sin(a) * R * 0.92
+                let leaf = oval(n, CGRect(x: -R * 0.12, y: -R * 0.05, width: R * 0.24, height: R * 0.1), rgb(0.2, 0.6, 0.3))
+                leaf.position = pt(cos(a + 0.035 * .pi) * R * 0.95, sin(a + 0.035 * .pi) * R * 0.95)
+                leaf.zRotation = a
+                flower(n, x, y, R * 0.16, colors[k % colors.count])
+            }
+            // a ribbon trailing from the back
+            stroke(n, poly([pt(R * 0.85, R * 0.4), pt(R * 1.05, R * 0.0), pt(R * 0.95, -R * 0.4)], closed: false), pink, R * 0.06)
+
+        case .trafficCone:
+            let orange = rgb(1, 0.45, 0.08)
+            fill(n, poly([pt(-R * 0.55, R * 0.8), pt(-R * 0.15, R * 2.0), pt(R * 0.15, R * 2.0), pt(R * 0.55, R * 0.8)]), orange)
+            for (y0, y1) in [(1.05, 1.25), (1.5, 1.68)] as [(CGFloat, CGFloat)] {
+                let w0 = 0.55 - (y0 - 0.8) / 1.2 * 0.4, w1 = 0.55 - (y1 - 0.8) / 1.2 * 0.4
+                fill(n, poly([pt(-R * w0, R * y0), pt(-R * w1, R * y1), pt(R * w1, R * y1), pt(R * w0, R * y0)]), white)
+            }
+            box(n, CGRect(x: -R * 0.8, y: R * 0.7, width: R * 1.6, height: R * 0.14), rgb(0.85, 0.35, 0.05), corner: R * 0.03)
+            let blink = dot(n, 0, R * 2.05, R * 0.08, rgb(1, 0.95, 0.4))    // a little warning light on top
+            forever(blink, [.fadeAlpha(to: 0.15, duration: 0.4), .fadeAlpha(to: 1, duration: 0.4)])
+
+        case .jester:
+            let colors = [rgb(0.85, 0.15, 0.2), rgb(0.15, 0.6, 0.3), rgb(0.5, 0.25, 0.75)]
+            let tips = [pt(-R * 1.3, R * 1.0), pt(0, R * 2.05), pt(R * 1.3, R * 1.0)]
+            for k in 0..<3 {
+                let tip = tips[k]
+                let p = CGMutablePath()
+                p.move(to: pt(-R * 0.6 + R * 0.4 * CGFloat(k), R * 0.8))
+                p.addQuadCurve(to: tip, control: pt(tip.x * 0.5, R * 1.9))
+                p.addQuadCurve(to: pt(-R * 0.2 + R * 0.4 * CGFloat(k), R * 0.8), control: pt(tip.x * 0.3, R * 1.3))
+                p.closeSubpath()
+                fill(n, p, colors[k])
+                let bell = SKNode()
+                bell.position = tip
+                dot(bell, 0, -R * 0.08, R * 0.12, gold)
+                stroke(bell, line(pt(-R * 0.05, -R * 0.12), pt(R * 0.05, -R * 0.12)), rgb(0.6, 0.4, 0.05), R * 0.025)
+                n.addChild(bell)
+                swing(bell, 0.35, 0.3 + 0.07 * Double(k))   // jingle
+            }
+            box(n, CGRect(x: -R * 0.85, y: R * 0.62, width: R * 1.7, height: R * 0.26), gold, corner: R * 0.1)
+            for k in 0..<5 {     // diamonds on the band
+                let x: CGFloat = -R * 0.6 + R * 0.34 * CGFloat(k)
+                let d: CGFloat = R * 0.08
+                fill(n, poly([pt(x - d, R * 0.75), pt(x, R * 0.85), pt(x + d, R * 0.75), pt(x, R * 0.65)]), colors[k % 3])
+            }
+
+        case .astronaut:
+            let bubble = dot(n, 0, R * 0.05, R * 1.2, rgb(0.75, 0.88, 1.0, 0.18))
+            bubble.strokeColor = rgb(0.9, 0.95, 1.0, 0.9)
+            bubble.lineWidth = max(1, R * 0.06)
+            stroke(n, arc(0, R * 0.05, R * 1.0, 0.45 * .pi, 0.75 * .pi), rgb(1, 1, 1, 0.75), R * 0.08)    // shine
+            box(n, CGRect(x: -R * 0.95, y: -R * 1.2, width: R * 1.9, height: R * 0.24), silver, corner: R * 0.1)
+            stroke(n, line(pt(R * 0.55, R * 1.1), pt(R * 0.75, R * 1.55)), silver, R * 0.05)    // antenna
+            let light = dot(n, R * 0.75, R * 1.58, R * 0.08, rgb(1, 0.25, 0.25))
+            forever(light, [.fadeAlpha(to: 0.2, duration: 0.5), .fadeAlpha(to: 1, duration: 0.5)])
+            n.zRotation = 0
+
+        case .sailor:
+            box(n, CGRect(x: -R * 0.62, y: R * 0.68, width: R * 1.24, height: R * 0.3), white, corner: R * 0.05)
+            box(n, CGRect(x: -R * 0.62, y: R * 0.7, width: R * 1.24, height: R * 0.1), rgb(0.12, 0.18, 0.4))
+            oval(n, CGRect(x: -R * 0.8, y: R * 0.9, width: R * 1.6, height: R * 0.32), white).strokeColor = rgb(0.85, 0.87, 0.9)
+            oval(n, CGRect(x: -R * 0.55, y: R * 0.6, width: R * 1.1, height: R * 0.16), coal)   // visor
+            // anchor badge
+            let a = SKNode()
+            a.position = pt(0, R * 1.05)
+            stroke(a, line(pt(0, R * 0.08), pt(0, -R * 0.08)), gold, R * 0.035)
+            stroke(a, arc(0, 0, R * 0.08, .pi * 1.1, .pi * 1.9), gold, R * 0.035)
+            n.addChild(a)
+            // ribbons at the back
+            for (x, rot) in [(0.5, -0.3), (0.62, -0.5)] as [(CGFloat, CGFloat)] {
+                let rb = box(n, CGRect(x: 0, y: -R * 0.45, width: R * 0.1, height: R * 0.45), rgb(0.12, 0.18, 0.4))
+                rb.position = pt(R * x, R * 0.75)
+                rb.zRotation = rot
+                swing(rb, 0.12, 0.9)
+            }
+        }
+        h.addChild(n)
+    }
+
+    // MARK: Around the neck
+
+    static func neck(_ neck: Neck, on h: SKNode, R: CGFloat) {
+        let n = SKNode()
+        n.zPosition = 0.25
+        let y = -R * 0.95
+        switch neck {
+        case .none:
+            return
+        case .scarf(let c, let stripes):
+            let band = box(n, CGRect(x: -R * 0.85, y: -R * 0.98, width: R * 1.7, height: R * 0.3), c, corner: R * 0.12)
+            let tail = box(n, CGRect(x: R * 0.3, y: -R * 1.55, width: R * 0.28, height: R * 0.7), c, corner: R * 0.08)
+            tail.zRotation = -0.15
+            swing(tail, 0.05, 1.3)
+            if let s = stripes {
+                for x in [-0.5, -0.1] as [CGFloat] { box(band, CGRect(x: R * x, y: -R * 0.98, width: R * 0.1, height: R * 0.3), s) }
+                for yy in [-1.45, -1.3] as [CGFloat] { box(tail, CGRect(x: R * 0.3, y: R * yy, width: R * 0.28, height: R * 0.07), s) }
+            }
+        case .bowTie(let c):
+            fill(n, poly([pt(0, y), pt(-R * 0.3, y + R * 0.14), pt(-R * 0.3, y - R * 0.14)]), c)
+            fill(n, poly([pt(0, y), pt(R * 0.3, y + R * 0.14), pt(R * 0.3, y - R * 0.14)]), c)
+            dot(n, 0, y, R * 0.07, c.blended(withFraction: 0.25, of: .black) ?? c)
+        case .necktie(let c):
+            fill(n, poly([pt(-R * 0.1, y + R * 0.08), pt(R * 0.1, y + R * 0.08), pt(R * 0.07, y - R * 0.08), pt(-R * 0.07, y - R * 0.08)]),
+                 c.blended(withFraction: 0.2, of: .black) ?? c)
+            let tie = fill(n, poly([pt(-R * 0.07, y - R * 0.08), pt(R * 0.07, y - R * 0.08), pt(R * 0.16, y - R * 0.85),
+                                    pt(0, y - R * 1.0), pt(-R * 0.16, y - R * 0.85)]), c)
+            for k in 0..<3 {
+                stroke(tie, line(pt(-R * 0.1, y - R * (0.3 + 0.2 * CGFloat(k))), pt(R * 0.1, y - R * (0.2 + 0.2 * CGFloat(k)))),
+                       rgb(1, 1, 1, 0.5), R * 0.03)
+            }
+        case .bandana(let c):
+            box(n, CGRect(x: -R * 0.8, y: y - R * 0.1, width: R * 1.6, height: R * 0.2), c, corner: R * 0.08)
+            let tri = fill(n, poly([pt(-R * 0.5, y), pt(R * 0.5, y), pt(0, y - R * 0.55)]), c)
+            for (x, yy) in [(-0.2, -0.12), (0.15, -0.15), (0, -0.32), (-0.35, -0.02), (0.35, -0.03)] as [(CGFloat, CGFloat)] {
+                dot(tri, R * x, y + R * yy, R * 0.035, white)
+            }
+        case .pearls:
+            for k in 0..<13 {
+                let a = CGFloat.pi * (1.15 + 0.7 * CGFloat(k) / 12)
+                let pearl = dot(n, cos(a) * R * 0.75, y + R * 0.55 + sin(a) * R * 0.75, R * 0.07, rgb(0.98, 0.96, 0.92))
+                pearl.strokeColor = rgb(0.85, 0.82, 0.78)
+                pearl.lineWidth = max(0.5, R * 0.015)
+            }
+        case .lights:
+            stroke(n, arc(0, y + R * 0.6, R * 0.8, .pi * 1.12, .pi * 1.88), rgb(0.08, 0.2, 0.1), R * 0.04)
+            let colors = LightString.colors
+            for k in 0..<9 {
+                let a = CGFloat.pi * (1.15 + 0.7 * CGFloat(k) / 8)
+                let b = dot(n, cos(a) * R * 0.8, y + R * 0.6 + sin(a) * R * 0.8 - R * 0.06, R * 0.07, colors[k % colors.count])
+                twinkle(b, 0.5)
+            }
+        case .bells:
+            box(n, CGRect(x: -R * 0.82, y: y - R * 0.1, width: R * 1.64, height: R * 0.2), rgb(0.8, 0.1, 0.15), corner: R * 0.1)
+            for x in [-0.45, 0, 0.45] as [CGFloat] {
+                let bell = SKNode()
+                bell.position = pt(R * x, y - R * 0.1)
+                dot(bell, 0, -R * 0.1, R * 0.12, gold)
+                stroke(bell, line(pt(-R * 0.06, -R * 0.13), pt(R * 0.06, -R * 0.13)), rgb(0.6, 0.4, 0.05), R * 0.025)
+                n.addChild(bell)
+                swing(bell, 0.3, 0.35)
+            }
+        case .lei:
+            let colors = [pink, rgb(1, 0.85, 0.3), white, rgb(0.7, 0.5, 0.95), rgb(1, 0.5, 0.3)]
+            for k in 0..<9 {
+                let a = CGFloat.pi * (1.12 + 0.76 * CGFloat(k) / 8)
+                flower(n, cos(a) * R * 0.78, y + R * 0.6 + sin(a) * R * 0.78, R * 0.14, colors[k % colors.count])
+            }
+        case .medal:
+            fill(n, poly([pt(-R * 0.35, y + R * 0.05), pt(-R * 0.05, y - R * 0.6), pt(R * 0.05, y - R * 0.6), pt(R * 0.35, y + R * 0.05)]),
+                 rgb(0.2, 0.4, 0.85))
+            box(n, CGRect(x: -R * 0.06, y: y - R * 0.6, width: R * 0.12, height: R * 0.6), rgb(0.85, 0.15, 0.2))
+            let medal = dot(n, 0, y - R * 0.75, R * 0.2, gold)
+            medal.strokeColor = rgb(0.8, 0.55, 0.1)
+            medal.lineWidth = max(0.6, R * 0.03)
+            fill(n, star(0, y - R * 0.75, R * 0.12), rgb(1, 0.92, 0.5))
+            twinkle(dot(n, R * 0.08, y - R * 0.65, R * 0.03, white), 0.6)
+        case .ruff:
+            var pts: [CGPoint] = []
+            for k in 0...16 {
+                let x = -R * 0.9 + R * 1.8 * CGFloat(k) / 16
+                pts.append(pt(x, y + (k % 2 == 0 ? R * 0.12 : -R * 0.12)))
+            }
+            pts.append(pt(R * 0.9, y - R * 0.25))
+            pts.append(pt(-R * 0.9, y - R * 0.25))
+            fill(n, poly(pts), white, outline: rgb(0.8, 0.82, 0.88), width: R * 0.02)
+        }
+        h.addChild(n)
+    }
+
+    // MARK: On the back (behind the snowman)
+
+    static func back(_ back: Back, on bd: SKNode, B: CGFloat) {
+        let n = SKNode()
+        n.zPosition = -0.6
+        switch back {
+        case .none:
+            return
+        case .cape(let c, let edge):
+            let p = CGMutablePath()
+            p.move(to: pt(-B * 0.55, B * 0.95))
+            p.addLine(to: pt(-B * 1.25, -B * 0.95))
+            p.addQuadCurve(to: pt(B * 1.25, -B * 0.95), control: pt(0, -B * 1.15))
+            p.addLine(to: pt(B * 0.55, B * 0.95))
+            p.closeSubpath()
+            let cape = fill(n, p, c, outline: edge, width: B * 0.06)
+            swing(cape, 0.03, 1.4)
+        case .royalCape:
+            let p = CGMutablePath()
+            p.move(to: pt(-B * 0.55, B * 0.95))
+            p.addLine(to: pt(-B * 1.3, -B * 1.0))
+            p.addQuadCurve(to: pt(B * 1.3, -B * 1.0), control: pt(0, -B * 1.2))
+            p.addLine(to: pt(B * 0.55, B * 0.95))
+            p.closeSubpath()
+            fill(n, p, rgb(0.7, 0.08, 0.15), outline: white, width: B * 0.14)
+            for k in 0..<10 {     // ermine spots on the white trim
+                let f = CGFloat(k) / 9
+                dot(n, -B * 1.25 + f * B * 2.5, -B * 1.0 - sin(f * .pi) * B * 0.1, B * 0.03)
+            }
+        case .wings:
+            for sx in [-1.0, 1.0] as [CGFloat] {
+                let wing = SKNode()
+                wing.position = pt(sx * B * 0.45, B * 0.55)
+                for k in 0..<5 {
+                    let len = B * (1.15 - 0.15 * CGFloat(k))
+                    let f = SKShapeNode(ellipseIn: CGRect(x: -B * 0.16, y: 0, width: B * 0.32, height: len))
+                    f.fillColor = white
+                    f.strokeColor = rgb(0.75, 0.82, 0.95)
+                    f.lineWidth = max(0.6, B * 0.02)
+                    f.zRotation = -sx * (0.55 + 0.32 * CGFloat(k))
+                    wing.addChild(f)
+                }
+                n.addChild(wing)
+                swing(wing, 0.12, 0.6)    // flap
+            }
+        case .fur:
+            let p = CGMutablePath()
+            p.move(to: pt(-B * 0.6, B * 0.95))
+            p.addLine(to: pt(-B * 1.2, -B * 0.9))
+            p.addLine(to: pt(B * 1.2, -B * 0.9))
+            p.addLine(to: pt(B * 0.6, B * 0.95))
+            p.closeSubpath()
+            fill(n, p, rgb(0.45, 0.3, 0.2))
+            for k in 0..<12 {     // shaggy edge
+                dot(n, -B * 1.2 + B * 0.218 * CGFloat(k), -B * 0.9, B * 0.12, rgb(0.55, 0.4, 0.28))
+            }
+            for k in 0..<7 {     // fur collar over the shoulders
+                dot(bd, -B * 0.6 + B * 0.2 * CGFloat(k), B * 0.85 + (k % 2 == 0 ? 0 : B * 0.05), B * 0.17, rgb(0.6, 0.45, 0.32))
+            }
+        }
+        bd.addChild(n)
+    }
+
+    // MARK: In the hand
+
+    static func item(_ item: HandItem, on bd: SKNode, at hand: CGPoint, side sx: CGFloat, B: CGFloat) {
+        let n = SKNode()
+        n.position = hand
+        n.xScale = sx
+        n.zPosition = 0.2
+        switch item {
+        case .none:
+            return
+        case .wand:
+            stroke(n, line(pt(-B * 0.1, -B * 0.2), pt(B * 0.35, B * 0.75)), rgb(0.2, 0.12, 0.08), B * 0.07)
+            let s = SKNode()
+            s.position = pt(B * 0.38, B * 0.85)
+            fill(s, star(0, 0, B * 0.22), gold, outline: rgb(0.85, 0.6, 0.1), width: B * 0.02)
+            n.addChild(s)
+            pulse(s, 1.15, 0.5)
+            for (x, y) in [(0.7, 1.0), (0.2, 1.15), (0.6, 0.6)] as [(CGFloat, CGFloat)] {
+                twinkle(fill(n, star(B * x, B * y, B * 0.07, points: 4, inner: 0.3), white), 0.4)
+            }
+        case .candyCane:
+            let p = CGMutablePath()
+            p.move(to: pt(0, -B * 0.6))
+            p.addLine(to: pt(0, B * 0.55))
+            p.addArc(center: pt(B * 0.18, B * 0.55), radius: B * 0.18, startAngle: .pi, endAngle: 0, clockwise: true)
+            p.addLine(to: pt(B * 0.36, B * 0.42))
+            stroke(n, p, rgb(0.85, 0.1, 0.15), B * 0.13)
+            let stripes = p.copy(dashingWithPhase: 0, lengths: [B * 0.1, B * 0.1])
+            stroke(n, stripes, white, B * 0.13).lineCap = .butt
+        case .balloon(let c):
+            let g = SKNode()
+            let q = CGMutablePath()
+            q.move(to: .zero)
+            q.addQuadCurve(to: pt(B * 0.25, B * 1.6), control: pt(B * 0.4, B * 0.8))
+            stroke(g, q, rgb(0.7, 0.7, 0.75), B * 0.02)
+            oval(g, CGRect(x: -B * 0.1, y: B * 1.6, width: B * 0.7, height: B * 0.85), c)
+            fill(g, poly([pt(B * 0.25, B * 1.6), pt(B * 0.18, B * 1.53), pt(B * 0.32, B * 1.53)]), c)
+            oval(g, CGRect(x: B * 0.02, y: B * 2.05, width: B * 0.14, height: B * 0.22), rgb(1, 1, 1, 0.5))
+            n.addChild(g)
+            swing(g, 0.1, 1.5)
+        case .broom:
+            stroke(n, line(pt(-B * 0.2, B * 0.8), pt(B * 0.12, -B * 1.1)), wood, B * 0.08)
+            let bristles = fill(n, poly([pt(B * 0.02, -B * 1.05), pt(B * 0.25, -B * 1.05), pt(B * 0.45, -B * 1.65), pt(-B * 0.25, -B * 1.65)]),
+                                rgb(0.85, 0.7, 0.35))
+            for k in 0..<5 {
+                let x = -B * 0.2 + B * 0.15 * CGFloat(k)
+                stroke(bristles, line(pt(B * 0.13 + (x - B * 0.1) * 0.3, -B * 1.1), pt(x, -B * 1.6)), rgb(0.7, 0.55, 0.25), B * 0.02)
+            }
+            box(n, CGRect(x: 0, y: -B * 1.12, width: B * 0.27, height: B * 0.08), rgb(0.6, 0.15, 0.2))
+        case .lollipop(let c):
+            stroke(n, line(pt(0, -B * 0.1), pt(0, B * 0.6)), white, B * 0.06)
+            dot(n, 0, B * 0.85, B * 0.3, c)
+            let swirl = SKNode()
+            swirl.position = pt(0, B * 0.85)
+            stroke(swirl, spiral(0, 0, B * 0.27, turns: 2.2), white, B * 0.05)
+            n.addChild(swirl)
+            swirl.run(.repeatForever(.rotate(byAngle: -2 * .pi, duration: 3)))
+        case .cutlass:
+            stroke(n, line(pt(0, -B * 0.2), pt(0, B * 0.05)), wood, B * 0.08)
+            box(n, CGRect(x: -B * 0.17, y: B * 0.03, width: B * 0.34, height: B * 0.07), gold, corner: B * 0.03)
+            let blade = CGMutablePath()
+            blade.move(to: pt(-B * 0.05, B * 0.1))
+            blade.addQuadCurve(to: pt(B * 0.5, B * 1.25), control: pt(B * 0.0, B * 0.85))
+            blade.addQuadCurve(to: pt(B * 0.07, B * 0.1), control: pt(B * 0.2, B * 0.6))
+            blade.closeSubpath()
+            fill(n, blade, silver, outline: rgb(0.55, 0.58, 0.62), width: B * 0.02)
+            twinkle(fill(n, star(B * 0.3, B * 0.8, B * 0.07, points: 4, inner: 0.3), white), 0.5)
+        case .spoon:
+            stroke(n, line(pt(-B * 0.05, -B * 0.3), pt(B * 0.1, B * 0.6)), wood, B * 0.07)
+            let bowl = oval(n, CGRect(x: -B * 0.04, y: B * 0.55, width: B * 0.3, height: B * 0.42), wood)
+            bowl.zRotation = -0.15
+            swing(n, 0.15, 0.4)    // stirring
+        case .lantern:
+            stroke(n, arc(0, -B * 0.05, B * 0.1, 0, 2 * .pi), rgb(0.2, 0.2, 0.22), B * 0.03)
+            let glow = dot(n, 0, -B * 0.45, B * 0.5, rgb(1, 0.8, 0.35, 0.22))
+            pulse(glow, 1.12, 0.7)
+            fill(n, poly([pt(-B * 0.16, -B * 0.15), pt(B * 0.16, -B * 0.15), pt(B * 0.24, -B * 0.25), pt(-B * 0.24, -B * 0.25)]), rgb(0.2, 0.2, 0.22))
+            let body = box(n, CGRect(x: -B * 0.2, y: -B * 0.7, width: B * 0.4, height: B * 0.45), rgb(1, 0.82, 0.4), corner: B * 0.04)
+            body.strokeColor = rgb(0.2, 0.2, 0.22)
+            body.lineWidth = max(0.8, B * 0.04)
+            let flame = SKNode()
+            flame.position = pt(0, -B * 0.49)
+            oval(flame, CGRect(x: -B * 0.06, y: -B * 0.11, width: B * 0.12, height: B * 0.22), rgb(1, 0.55, 0.1))
+            n.addChild(flame)
+            pulse(flame, 1.2, 0.25)
+            box(n, CGRect(x: -B * 0.24, y: -B * 0.78, width: B * 0.48, height: B * 0.08), rgb(0.2, 0.2, 0.22))
+        case .flag(let c):
+            stroke(n, line(pt(0, -B * 0.4), pt(0, B * 1.4)), silver, B * 0.05)
+            dot(n, 0, B * 1.42, B * 0.06, gold)
+            let flag = SKNode()
+            flag.position = pt(0, B * 1.35)
+            box(flag, CGRect(x: 0, y: -B * 0.45, width: B * 0.75, height: B * 0.45), c)
+            fill(flag, star(B * 0.37, -B * 0.22, B * 0.13), white)
+            n.addChild(flag)
+            forever(flag, [.scaleX(to: 0.85, duration: 0.5), .scaleX(to: 1, duration: 0.5)])   // flutters
+        case .scroll:
+            let s = SKNode()
+            s.zRotation = -0.6
+            box(s, CGRect(x: -B * 0.1, y: -B * 0.4, width: B * 0.2, height: B * 0.8), rgb(0.98, 0.95, 0.85), corner: B * 0.08)
+            box(s, CGRect(x: -B * 0.12, y: -B * 0.06, width: B * 0.24, height: B * 0.12), rgb(0.8, 0.12, 0.18))
+            n.addChild(s)
+        }
+        bd.addChild(n)
+    }
+
+    // MARK: Body
+
+    /// Buttons, stick arms (sometimes one waves), mittens and whatever the snowman is holding
+    static func body(_ o: Outfit, on bd: SKNode, B: CGFloat) {
+        back(o.back, on: bd, B: B)
+        for k in 0..<3 {
+            dot(bd, 0, B * (0.35 - 0.33 * CGFloat(k)), B * 0.07, o.buttons ?? coal)
+        }
+        var waving: CGFloat = Bool.random() ? (Bool.random() ? 1 : -1) : 0   // which arm waves (0 = neither)
+        if case .balloon = o.item, waving == 0 { waving = Bool.random() ? 1 : -1 }   // balloons are held up high
+        let holdSide: CGFloat = waving != 0 ? waving : (Bool.random() ? 1 : -1)
+        var hands: [CGFloat: CGPoint] = [:]
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            let up = sx == waving
+            let start = pt(sx * B * 0.85, B * 0.15)
+            let end = up ? pt(sx * B * 1.45, B * 1.2) : pt(sx * B * 1.75, B * 0.65)
+            let mid = pt(start.x + (end.x - start.x) * 0.6, start.y + (end.y - start.y) * 0.6)
+            let twig = pt(mid.x + sx * B * (up ? 0.3 : 0.15), mid.y + B * (up ? 0.15 : 0.4))
+            let arm = CGMutablePath()
+            arm.move(to: start)
+            arm.addLine(to: end)
+            arm.move(to: mid)
+            arm.addLine(to: twig)
+            stroke(bd, arm, rgb(0.42, 0.28, 0.16), max(1.2, B * 0.09))
+            hands[sx] = end
+        }
+        if let hand = hands[holdSide] { item(o.item, on: bd, at: hand, side: holdSide, B: B) }
+        if let m = o.mittens {
+            for (sx, end) in hands {
+                let mitten = dot(bd, end.x, end.y, B * 0.13, m)
+                mitten.zPosition = 0.3
+                dot(mitten, -sx * B * 0.1, B * 0.08, B * 0.06, m)   // thumb
+            }
+        }
+    }
 }
 
 // MARK: - Scene
@@ -498,6 +1943,8 @@ final class SnowScene: SKScene {
     var dragOffset = CGPoint.zero
     var dragVel = CGVector.zero
     var speckTex: SKTexture?
+    var bulbTex: SKTexture?
+    var lastFace = -1, lastOutfit = -1
     static let dockID = -2
     var origin = CGPoint.zero      // this screen's bottom-left in global Cocoa coords
     var primaryH: CGFloat = 0      // height of the primary screen (for flipping CG coords)
@@ -509,6 +1956,7 @@ final class SnowScene: SKScene {
         tex = makeFlakeTexture()
         ballTex = makeSnowballTexture()
         speckTex = makeSpeckTexture()
+        bulbTex = makeBulbTexture()
         addChild(world)
         resetGround()
         for _ in 0..<Cfg.targetFlakes { spawnFlake(y: rnd(0, size.height)) }
@@ -841,7 +2289,7 @@ final class SnowScene: SKScene {
 
     /// Hang a string of lights on every window, following it when it moves
     func updateLights() {
-        guard lightsOn, let tex = tex else {
+        guard lightsOn, let tex = tex, let bulbTex = bulbTex else {
             for s in lights.values { s.remove() }
             lights.removeAll()
             return
@@ -857,7 +2305,7 @@ final class SnowScene: SKScene {
             }
             if s.rect != item.rect || s.animating(t) {
                 s.updateSwing(t)
-                s.place(in: item.rect, texture: tex)
+                s.place(in: item.rect, texture: tex, glassTexture: bulbTex)
             }
             s.applyVisibility { pt in
                 if pt.y > self.size.height { return true }
@@ -985,76 +2433,31 @@ final class SnowScene: SKScene {
         }
     }
 
-    /// Three stacked balls become a snowman: face and scarf on the head, buttons and stick arms on the body
+    /// Three stacked balls become a snowman with a random face and outfit (never the same pair twice in a row)
     func makeSnowman(_ st: [Snowball]) {
         let body = st[1], head = st[2]
         removeDecor(stackOf: head)
-        let R = head.r
 
+        var f = Int.random(in: 0..<SnowmanLook.faceCount)
+        var o = Int.random(in: 0..<SnowmanLook.outfitCount)
+        if f == lastFace && o == lastOutfit { f = (f + 1) % SnowmanLook.faceCount; o = (o + 1) % SnowmanLook.outfitCount }
+        lastFace = f
+        lastOutfit = o
+        let outfit = SnowmanLook.outfit(o)
+
+        let R = head.r
         let h = SKNode()
         h.zPosition = 0.5
-        for sx in [-1.0, 1.0] as [CGFloat] {
-            let eye = SKShapeNode(circleOfRadius: max(1, R * 0.09))
-            eye.fillColor = NSColor(calibratedWhite: 0.08, alpha: 1)
-            eye.strokeColor = .clear
-            eye.position = CGPoint(x: sx * R * 0.3, y: R * 0.22)
-            h.addChild(eye)
-        }
-        let nose = CGMutablePath()
-        nose.move(to: CGPoint(x: R * 0.02, y: R * 0.06))
-        nose.addLine(to: CGPoint(x: R * 0.75, y: -R * 0.04))
-        nose.addLine(to: CGPoint(x: R * 0.02, y: -R * 0.12))
-        nose.closeSubpath()
-        let carrot = SKShapeNode(path: nose)
-        carrot.fillColor = NSColor(calibratedRed: 0.96, green: 0.52, blue: 0.13, alpha: 1)
-        carrot.strokeColor = .clear
-        h.addChild(carrot)
-        for k in 0..<5 {
-            let a = CGFloat.pi * (1.2 + 0.15 * CGFloat(k))
-            let dot = SKShapeNode(circleOfRadius: max(0.7, R * 0.05))
-            dot.fillColor = NSColor(calibratedWhite: 0.1, alpha: 1)
-            dot.strokeColor = .clear
-            dot.position = CGPoint(x: cos(a) * R * 0.42, y: sin(a) * R * 0.42 - R * 0.05)
-            h.addChild(dot)
-        }
-        let red = NSColor(calibratedRed: 0.82, green: 0.16, blue: 0.18, alpha: 1)
-        let scarf = SKShapeNode(rect: CGRect(x: -R * 0.85, y: -R * 0.98, width: R * 1.7, height: R * 0.3),
-                                cornerRadius: R * 0.12)
-        scarf.fillColor = red
-        scarf.strokeColor = .clear
-        h.addChild(scarf)
-        let tail = SKShapeNode(rect: CGRect(x: R * 0.3, y: -R * 1.55, width: R * 0.28, height: R * 0.7),
-                               cornerRadius: R * 0.08)
-        tail.fillColor = red
-        tail.strokeColor = .clear
-        tail.zRotation = -0.15
-        h.addChild(tail)
+        SnowmanLook.face(f, on: h, R: R)
+        for e in outfit.extras { SnowmanLook.extra(e, on: h, R: R) }
+        SnowmanLook.neck(outfit.neck, on: h, R: R)
+        SnowmanLook.hat(outfit.hat, on: h, R: R)
         head.node.addChild(h)
         head.decor = h
 
-        let B = body.r
         let bd = SKNode()
         bd.zPosition = 0.5
-        for k in 0..<3 {
-            let btn = SKShapeNode(circleOfRadius: max(0.8, B * 0.07))
-            btn.fillColor = NSColor(calibratedWhite: 0.08, alpha: 1)
-            btn.strokeColor = .clear
-            btn.position = CGPoint(x: 0, y: B * (0.35 - 0.33 * CGFloat(k)))
-            bd.addChild(btn)
-        }
-        let brown = NSColor(calibratedRed: 0.42, green: 0.28, blue: 0.16, alpha: 1)
-        for sx in [-1.0, 1.0] as [CGFloat] {
-            let arm = CGMutablePath()
-            arm.move(to: CGPoint(x: sx * B * 0.85, y: B * 0.15))
-            arm.addLine(to: CGPoint(x: sx * B * 1.75, y: B * 0.65))
-            arm.move(to: CGPoint(x: sx * B * 1.4, y: B * 0.45))
-            arm.addLine(to: CGPoint(x: sx * B * 1.55, y: B * 0.85))
-            let stick = SKShapeNode(path: arm)
-            stick.strokeColor = brown
-            stick.lineWidth = max(1.2, B * 0.09)
-            stick.lineCap = .round
-            bd.addChild(stick)
-        }
+        SnowmanLook.body(outfit, on: bd, B: body.r)
         body.node.addChild(bd)
         body.decor = bd
     }
