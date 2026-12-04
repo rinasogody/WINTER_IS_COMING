@@ -3124,12 +3124,9 @@ final class SnowScene: SKScene {
 
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
-        if let e = elfAt(m) {
-            pokeElf(e, at: m)
-            return
-        }
+        // A snowball under the cursor always wins: you grab it, even if the elf is standing right there
         guard let grabbed = ballAt(m) else {
-            if let s = frostAt(m) { shatter(s, from: m) }
+            if let e = elfAt(m) { pokeElf(e, at: m) } else if let s = frostAt(m) { shatter(s, from: m) }
             return
         }
         var b = grabbed
