@@ -2570,8 +2570,10 @@ final class SnowScene: SKScene {
 
     /// The window the elf works on: the front-most one whose top edge sits just under the menu bar,
     /// below the clock (the right end of the menu bar)
+    /// Bottom of the menu bar (the menu bar is always drawn on top of the snow)
+    var menuBottom: CGFloat { screen.map { $0.visibleFrame.maxY - $0.frame.minY } ?? size.height - 24 }
+
     func elfWorkplace() -> (id: Int, pile: Pile, lo: CGFloat, hi: CGFloat)? {
-        let menuBottom = screen.map { $0.visibleFrame.maxY - $0.frame.minY } ?? size.height - 24
         let zoneLo = size.width - Cfg.elfZone, zoneHi = size.width - 4
         for item in order {
             let r = item.rect
@@ -2793,12 +2795,25 @@ final class SnowScene: SKScene {
         bubble.fillColor = SnowmanLook.rgb(1, 1, 1, 0.95)
         bubble.strokeColor = SnowmanLook.rgb(0.6, 0.7, 0.85)
         bubble.lineWidth = 0.8
-        let tail = SnowmanLook.fill(bubble, SnowmanLook.poly([CGPoint(x: -3, y: -h / 2 + 0.5), CGPoint(x: 3, y: -h / 2 + 0.5),
-                                                              CGPoint(x: -4, y: -h / 2 - 5)]), SnowmanLook.rgb(1, 1, 1, 0.95))
-        tail.zPosition = -0.01
         bubble.addChild(label)
+        // Above his head if there's room; he works right under the menu bar, so usually beside him instead
         let top = e.isBuried ? e.y + e.moundHeight : max(e.center.y + 14, e.y + 30 * Cfg.elfScale)
-        bubble.position = CGPoint(x: e.x + 4, y: top + 12)
+        var pos = CGPoint(x: e.x + 4, y: top + 12)
+        let tailPts: [CGPoint]
+        if pos.y + h / 2 > menuBottom - 3 {
+            // Beside him, on the side away from the screen edge, with the tail pointing at him
+            let side: CGFloat = e.x + 20 + w > size.width - 4 ? -1 : 1
+            let midY = e.isBuried ? e.y + e.moundHeight * 0.6 : e.center.y + 6
+            pos = CGPoint(x: e.x + side * (w / 2 + 16 * Cfg.elfScale), y: min(midY, menuBottom - 3 - h / 2))
+            let edge = -side * w / 2
+            tailPts = [CGPoint(x: edge + side * 0.5, y: -3), CGPoint(x: edge + side * 0.5, y: 3), CGPoint(x: edge - side * 6, y: -2)]
+        } else {
+            tailPts = [CGPoint(x: -3, y: -h / 2 + 0.5), CGPoint(x: 3, y: -h / 2 + 0.5), CGPoint(x: -4, y: -h / 2 - 5)]
+        }
+        pos.x = max(w / 2 + 4, min(size.width - w / 2 - 4, pos.x))    // never off the side of the screen
+        let tail = SnowmanLook.fill(bubble, SnowmanLook.poly(tailPts), SnowmanLook.rgb(1, 1, 1, 0.95))
+        tail.zPosition = -0.01
+        bubble.position = pos
         bubble.zPosition = 6.48
         bubble.setScale(0.2)
         world.addChild(bubble)
