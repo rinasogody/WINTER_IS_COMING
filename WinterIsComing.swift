@@ -3086,7 +3086,11 @@ final class SnowScene: SKScene {
         var best: Snowball?
         for b in balls where !b.falling && !b.node.isHidden {
             let dx = m.x - b.x, dy = m.y - b.y
-            if dx * dx + dy * dy <= (b.r + 2) * (b.r + 2), best == nil || b.y > best!.y { best = b }
+            let grab = b.r + 7                          // a little bigger than the ball, so it's easy to catch
+            var hit = dx * dx + dy * dy <= grab * grab
+            // A ball half hidden behind the menu bar: the whole strip you can see below it counts
+            if !hit, b.y + b.r > menuBottom, abs(dx) <= b.r + 4, m.y >= b.y - b.r - 7, m.y <= menuBottom { hit = true }
+            if hit, best == nil || b.y > best!.y { best = b }
         }
         return best
     }
