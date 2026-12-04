@@ -46,6 +46,8 @@ enum Cfg {
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
     static let titleBarDrop: CGFloat = 34    // snow on a maximized window sits this far below the menu bar (on its title bar)
+    static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
+    static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
 }
 
@@ -2731,6 +2733,12 @@ final class SnowScene: SKScene {
         bg.run(.sequence([.wait(forDuration: 2.5), .fadeOut(withDuration: 0.6), .removeFromParent()]))
     }
 
+    /// How many times its own size a snowball of radius r splats: bigger balls splat disproportionately bigger
+    func splatScale(_ r: CGFloat) -> CGFloat {
+        let t = max(0, min(1, (r - 8) / max(1, Cfg.ballMaxRadius - 8)))
+        return Cfg.splatScaleSmall + (Cfg.splatScaleBig - Cfg.splatScaleSmall) * t
+    }
+
     /// A friend's snowball flies at the screen and splats on the glass
     func catchSnowball(r: CGFloat, from: String) {
         guard let bt = ballTex else { return }
@@ -2741,17 +2749,18 @@ final class SnowScene: SKScene {
         incoming.zPosition = 49
         incoming.setScale(0.1)
         addChild(incoming)
-        incoming.run(.sequence([.scale(to: 1.5, duration: 0.28), .removeFromParent()])) { [weak self] in
+        incoming.run(.sequence([.scale(to: splatScale(r) * 0.75, duration: 0.28), .removeFromParent()])) { [weak self] in
             self?.splatOnGlass(at: p, r: r, from: from)
         }
     }
 
     func splatOnGlass(at p: CGPoint, r: CGFloat, from: String) {
-        if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.play() }
+        let k = splatScale(r)
+        if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.volume = Float(min(1, 0.45 + k * 0.18)); snd.play() }
         let blob = SKNode()
         blob.position = p
         blob.zPosition = 49
-        let R = r * 1.25
+        let R = r * k
         func puff(_ x: CGFloat, _ y: CGFloat, _ rr: CGFloat) {
             let c = SKShapeNode(circleOfRadius: max(1, rr))
             c.fillColor = NSColor(calibratedWhite: 0.98, alpha: 0.96)
@@ -2761,19 +2770,20 @@ final class SnowScene: SKScene {
             blob.addChild(c)
         }
         puff(0, 0, R)
-        for k in 0..<9 {                                   // lumpy edge
-            let a = CGFloat(k) / 9 * 2 * .pi + rnd(-0.3, 0.3), d = R * rnd(0.8, 1.3)
+        let lumps = 9 + Int(k * 3)
+        for j in 0..<lumps {                               // lumpy edge
+            let a = CGFloat(j) / CGFloat(lumps) * 2 * .pi + rnd(-0.3, 0.3), d = R * rnd(0.8, 1.3)
             puff(cos(a) * d, sin(a) * d, R * rnd(0.18, 0.42))
         }
-        for _ in 0..<6 {                                   // little flecks around it
+        for _ in 0..<(4 + Int(k * 3)) {                    // little flecks around it
             let a = rnd(0, 2 * .pi), d = R * rnd(1.5, 2.3)
             puff(cos(a) * d, sin(a) * d, R * rnd(0.06, 0.14))
         }
-        for _ in 0..<3 { puff(rnd(-R * 0.6, R * 0.6), -R * rnd(1.0, 1.5), R * rnd(0.15, 0.25)) }   // drips
+        for _ in 0..<(1 + Int(k)) { puff(rnd(-R * 0.6, R * 0.6), -R * rnd(1.0, 1.5), R * rnd(0.12, 0.22)) }   // drips
         blob.setScale(0.6)
         addChild(blob)
         blob.run(.scale(to: 1, duration: 0.08))
-        showTag("❄︎ from \(from)", at: CGPoint(x: p.x, y: p.y + R * 2.4 + 14))
+        showTag("❄︎ from \(from)", at: CGPoint(x: p.x, y: p.y + R * 1.6 + 24))
 
         // After a moment it slides down the glass and drops onto the snow, ready to be thrown back
         let groundY = (ground?.topY ?? 0) + r
