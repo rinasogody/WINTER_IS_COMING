@@ -40,6 +40,10 @@ enum Cfg {
     static let bulbLength: CGFloat = 9       // length of a glass bulb
     static let capHeight: CGFloat = 3        // height of the green socket that clips the bulb onto the wire
     static let dockGain: CGFloat = 3.0       // snow landing on the Dock counts this many times more, so it builds up
+    static let frostIdleDelay: Double = 60   // seconds without mouse/keyboard before frost starts creeping in
+    static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
+    static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
+    static let maxShards = 90                // ice shards when one direction shatters
 }
 
 // MARK: - Find the Dock (needs Accessibility permission)
@@ -1964,11 +1968,13 @@ final class SnowScene: SKScene {
         addChild(world)
         resetGround()
         for _ in 0..<Cfg.targetFlakes { spawnFlake(y: rnd(0, size.height)) }
+        setupFrost()
     }
 
     override func didChangeSize(_ oldSize: CGSize) {
         guard tex != nil else { return }
         resetGround()
+        pushFrost()
     }
 
     func resetGround() {
@@ -2064,6 +2070,200 @@ final class SnowScene: SKScene {
             }
         }
         p.clear()
+    }
+
+    // MARK: Frost
+
+    /// Frost level per direction, counter-clockwise from the right: E, NE, N, NW, W, SW, S, SE (0...1)
+    var frost = [CGFloat](repeating: 0, count: 8)
+    var frostNode: SKSpriteNode?
+    var frostDepthMax: CGFloat { min(size.width, size.height) * Cfg.frostMaxDepth }
+
+    static let frostShader = """
+    float fh(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float fn(vec2 p) {
+        vec2 i = floor(p); vec2 f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(fh(i), fh(i + vec2(1.0, 0.0)), f.x), mix(fh(i + vec2(0.0, 1.0)), fh(i + vec2(1.0, 1.0)), f.x), f.y);
+    }
+    float fbm(vec2 p) {
+        float v = 0.0; float a = 0.5;
+        for (int k = 0; k < 5; k++) { v += a * fn(p); p = p * 2.03 + vec2(1.7, 9.2); a *= 0.5; }
+        return v;
+    }
+    float lv(float i, vec4 a, vec4 b) {
+        float j = i;
+        if (j < 0.0) { j += 8.0; }
+        if (j > 7.5) { j -= 8.0; }
+        float v = b.w;
+        if (j < 6.5) { v = b.z; } if (j < 5.5) { v = b.y; } if (j < 4.5) { v = b.x; }
+        if (j < 3.5) { v = a.w; } if (j < 2.5) { v = a.z; } if (j < 1.5) { v = a.y; } if (j < 0.5) { v = a.x; }
+        return v;
+    }
+    void main() {
+        vec2 uv = v_tex_coord;
+        vec2 px = uv * u_sz;
+        vec2 n = uv * 2.0 - 1.0;
+        float t = atan(n.y, n.x) / 0.78539816;              // direction in eighths of a turn
+        float i0 = floor(t);
+        float level = mix(lv(i0, u_lv0, u_lv1), lv(i0 + 1.0, u_lv0, u_lv1), smoothstep(0.44, 0.56, t - i0));
+        vec4 outC = vec4(0.0);
+        if (level > 0.002) {
+            float dx = max(1.0, min(px.x, u_sz.x - px.x));
+            float dy = max(1.0, min(px.y, u_sz.y - px.y));
+            float d = 2.0 * dx * dy / (dx + dy);             // distance to the edges, corners reach in further
+            float D = level * u_depth;
+            float edgeN = fbm(px / 70.0);
+            float dn = d + (edgeN - 0.5) * 140.0 * min(1.0, level * 3.0 + 0.2);   // jagged frost front
+            float feather = 18.0;
+            float a = 1.0 - smoothstep(D - feather, D, dn);
+            if (a > 0.0) {
+                float r1 = 1.0 - abs(2.0 * fn(px / 14.0 + edgeN * 3.0) - 1.0);   // thin bright veins, like frost ferns
+                float r2 = 1.0 - abs(2.0 * fn(px / 38.0 - edgeN * 2.0) - 1.0);
+                float veins = pow(r1, 8.0) * 0.6 + pow(r2, 6.0) * 0.5;
+                float k = clamp(dn / max(D, 1.0), 0.0, 1.0);     // 0 at the screen edge, 1 at the frost front
+                float body = mix(0.62, 0.22, k) + 0.18 * fbm(px / 60.0);
+                float rim = smoothstep(feather * 1.5, 0.0, abs(dn - (D - feather * 0.6))) * 0.35;
+                float alpha = clamp((body + veins + rim + 0.08 * fn(px / 2.5)) * a, 0.0, 0.92);
+                vec3 col = mix(vec3(0.80, 0.90, 1.0), vec3(1.0), clamp(veins * 1.4 + rim, 0.0, 1.0));
+                outC = vec4(col * alpha, alpha);
+            }
+        }
+        gl_FragColor = outC;
+    }
+    """
+
+    func setupFrost() {
+        let n = SKSpriteNode(color: .white, size: size)
+        n.anchorPoint = .zero
+        n.zPosition = 50                     // on the glass: in front of snow, balls and lights
+        n.shader = SKShader(source: SnowScene.frostShader, uniforms: [
+            SKUniform(name: "u_lv0", vectorFloat4: vector_float4(0, 0, 0, 0)),
+            SKUniform(name: "u_lv1", vectorFloat4: vector_float4(0, 0, 0, 0)),
+            SKUniform(name: "u_sz", vectorFloat2: vector_float2(Float(size.width), Float(size.height))),
+            SKUniform(name: "u_depth", float: Float(frostDepthMax)),
+        ])
+        addChild(n)
+        frostNode = n
+        pushFrost()
+    }
+
+    func pushFrost() {
+        guard let n = frostNode, let sh = n.shader else { return }
+        let f = frost.map { Float($0) }
+        sh.uniformNamed("u_lv0")?.vectorFloat4Value = vector_float4(f[0], f[1], f[2], f[3])
+        sh.uniformNamed("u_lv1")?.vectorFloat4Value = vector_float4(f[4], f[5], f[6], f[7])
+        sh.uniformNamed("u_sz")?.vectorFloat2Value = vector_float2(Float(size.width), Float(size.height))
+        sh.uniformNamed("u_depth")?.floatValue = Float(frostDepthMax)
+        n.size = size
+        n.isHidden = frost.allSatisfy { $0 < 0.002 }
+    }
+
+    func addFrost(_ amount: CGFloat) {
+        guard amount > 0 else { return }
+        for i in 0..<8 { frost[i] = min(1, frost[i] + amount) }
+        pushFrost()
+    }
+
+    func clearFrost() {
+        frost = [CGFloat](repeating: 0, count: 8)
+        pushFrost()
+    }
+
+    /// Which of the 8 directions a point is in (same split as the shader)
+    func sectorOf(_ p: CGPoint) -> Int {
+        let a = atan2(p.y / size.height * 2 - 1, p.x / size.width * 2 - 1)
+        let i = Int((a / (.pi / 4)).rounded()) % 8
+        return i < 0 ? i + 8 : i
+    }
+
+    func edgeDist(_ p: CGPoint) -> CGFloat {
+        let dx = max(1, min(p.x, size.width - p.x)), dy = max(1, min(p.y, size.height - p.y))
+        return 2 * dx * dy / (dx + dy)
+    }
+
+    /// The direction whose ice is under this point, if any
+    func frostAt(_ p: CGPoint) -> Int? {
+        guard CGRect(origin: .zero, size: size).contains(p) else { return nil }
+        let s = sectorOf(p)
+        return frost[s] > 0.01 && edgeDist(p) < frost[s] * frostDepthMax * 0.92 ? s : nil
+    }
+
+    /// Crack the ice where it was clicked, then that whole direction bursts into shards
+    func shatter(_ s: Int, from p: CGPoint) {
+        let D = frost[s] * frostDepthMax
+        guard D > 1 else { return }
+        let want = max(14, Int(frost[s] * CGFloat(Cfg.maxShards)))
+        var pts: [CGPoint] = []
+        var tries = 0
+        while pts.count < want && tries < want * 60 {
+            tries += 1
+            let q = CGPoint(x: rnd(0, size.width), y: rnd(0, size.height))
+            if sectorOf(q) == s && edgeDist(q) < D { pts.append(q) }
+        }
+        let level = frost[s]
+        frost[s] = 0
+        pushFrost()
+        (NSSound(named: "Glass")?.copy() as? NSSound)?.play()
+        crackFlash(at: p)
+        for q in pts { spawnShard(at: q, from: p, size: rnd(12, 34) * (0.7 + 0.5 * level)) }
+    }
+
+    func crackFlash(at p: CGPoint) {
+        let path = CGMutablePath()
+        for k in 0..<9 {
+            var a = CGFloat(k) / 9 * 2 * .pi + rnd(-0.25, 0.25)
+            var q = p
+            path.move(to: q)
+            for _ in 0..<5 {
+                a += rnd(-0.45, 0.45)
+                let len = rnd(14, 36)
+                q = CGPoint(x: q.x + cos(a) * len, y: q.y + sin(a) * len)
+                path.addLine(to: q)
+            }
+        }
+        let n = SKShapeNode(path: path)
+        n.strokeColor = NSColor(calibratedWhite: 1, alpha: 0.95)
+        n.lineWidth = 1.4
+        n.glowWidth = 1.5
+        n.zPosition = 52
+        addChild(n)
+        n.run(.sequence([.fadeOut(withDuration: 0.35), .removeFromParent()]))
+    }
+
+    func spawnShard(at q: CGPoint, from p: CGPoint, size r: CGFloat) {
+        let path = CGMutablePath()
+        let corners = Int.random(in: 3...5)
+        let a0 = rnd(0, 2 * .pi)
+        for k in 0..<corners {
+            let a = a0 + CGFloat(k) / CGFloat(corners) * 2 * .pi + rnd(-0.4, 0.4)
+            let pt = CGPoint(x: cos(a) * r * rnd(0.4, 1), y: sin(a) * r * rnd(0.4, 1))
+            if k == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+        }
+        path.closeSubpath()
+        let n = SKShapeNode(path: path)
+        n.fillColor = NSColor(calibratedRed: 0.86, green: 0.94, blue: 1, alpha: 0.6)
+        n.strokeColor = NSColor(calibratedWhite: 1, alpha: 0.85)
+        n.lineWidth = 1
+        n.position = q
+        n.zPosition = 51
+        addChild(n)
+
+        let dx = q.x - p.x, dy = q.y - p.y
+        let dist = max(1, hypot(dx, dy))
+        let speed = rnd(220, 560) * max(0.5, 1.2 - dist / 900)       // pieces near the click fly hardest
+        let v = CGVector(dx: dx / dist * speed + rnd(-60, 60), dy: dy / dist * speed + rnd(60, 240))
+        let spin = rnd(-9, 9), life = rnd(0.9, 1.5)
+        let g = Cfg.gravity * 1.3
+        n.run(.sequence([
+            .wait(forDuration: Double(dist) / 2800),                    // the burst ripples out from the click
+            .customAction(withDuration: life) { node, el in
+                node.position = CGPoint(x: q.x + v.dx * el, y: q.y + v.dy * el - 0.5 * g * el * el)
+                node.zRotation = spin * el
+                node.alpha = 1 - pow(el / CGFloat(life), 2)
+            },
+            .removeFromParent(),
+        ]))
     }
 
     // MARK: Per-frame update
@@ -2315,7 +2515,8 @@ final class SnowScene: SKScene {
     /// does it catch clicks, so you can grab the ball without clicking the window underneath.
     func updateMouseCapture() {
         guard let w = view?.window else { return }
-        let capture = dragBall != nil || ballAt(mouse()) != nil
+        let m = mouse()
+        let capture = dragBall != nil || ballAt(m) != nil || frostAt(m) != nil
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
     }
 
@@ -2353,7 +2554,10 @@ final class SnowScene: SKScene {
 
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
-        guard let grabbed = ballAt(m) else { return }
+        guard let grabbed = ballAt(m) else {
+            if let s = frostAt(m) { shatter(s, from: m) }
+            return
+        }
         var b = grabbed
         if isSnowman(base(of: grabbed)) && !event.modifierFlags.contains(.option) {
             // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
@@ -2972,8 +3176,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var amountItems: [NSMenuItem] = []
     var userPaused = false          // paused from the menu (SpriteKit's own isPaused also changes on sleep, so we can't rely on it)
     var sessionActive = true        // false while the screen is locked or another user is logged in
+    var awaySince: Date?            // set while locked or asleep, so the frost can catch up afterwards
+    var frostItem: NSMenuItem!
+    var frostOn: Bool { UserDefaults.standard.bool(forKey: "frost") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        UserDefaults.standard.register(defaults: ["frost": true])
         buildWindows()
 
         setupMenu()
@@ -2999,7 +3207,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Safety net: every 2 seconds, if the snow should be falling but rendering is still stopped
         // (a missed wake-up notification, a display that came back differently...), start it again.
-        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in self?.checkRendering() }
+        Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+            self?.checkRendering()
+            self?.frostTick(2)
+        }
+
+        // Screen lock / unlock (these don't always come with a session change)
+        let dnc = DistributedNotificationCenter.default()
+        dnc.addObserver(self, selector: #selector(screenLocked), name: NSNotification.Name("com.apple.screenIsLocked"), object: nil)
+        dnc.addObserver(self, selector: #selector(screenUnlocked), name: NSNotification.Name("com.apple.screenIsUnlocked"), object: nil)
     }
 
     /// One overlay window + scene per screen (snow state resets when screens change)
@@ -3041,7 +3257,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var skViews: [SKView] { windows.compactMap { $0.contentView as? SKView } }
 
     @objc func suspendRendering() {
+        if awaySince == nil { awaySince = Date() }
         for v in skViews { v.isPaused = true }
+    }
+
+    // MARK: Frost
+
+    /// While nobody touches the mouse or keyboard, frost slowly creeps in from the edges
+    func frostTick(_ dt: Double) {
+        guard frostOn, !userPaused, awaySince == nil else { return }
+        let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
+        if idle > Cfg.frostIdleDelay { for s in scenes { s.addFrost(CGFloat(dt) / Cfg.frostFullTime) } }
+    }
+
+    /// Back after being locked or asleep: the frost grew the whole time you were gone
+    func applyAway() {
+        guard let a = awaySince else { return }
+        awaySince = nil
+        guard frostOn else { return }
+        let amount = CGFloat(Date().timeIntervalSince(a)) / Cfg.frostFullTime
+        for s in scenes { s.addFrost(amount) }
+    }
+
+    @objc func screenLocked() {
+        if awaySince == nil { awaySince = Date() }
+    }
+
+    @objc func screenUnlocked() {
+        applyAway()
+    }
+
+    @objc func toggleFrost() {
+        let on = !frostOn
+        UserDefaults.standard.set(on, forKey: "frost")
+        frostItem.state = on ? .on : .off
+        if !on { for s in scenes { s.clearFrost() } }
+    }
+
+    @objc func freezeNow() {
+        for s in scenes { s.addFrost(1) }
     }
 
     @objc func sessionResigned() {
@@ -3065,6 +3319,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Stay paused if the user paused snow from the menu, or while the screen is locked
         guard !userPaused, sessionActive, CGDisplayIsAsleep(CGMainDisplayID()) == 0 else { return }
         screensChanged()                      // the screen may have changed while asleep (e.g. a monitor unplugged)
+        applyAway()
         for s in scenes {
             s.lastT = 0                       // don't count the time asleep as one huge frame
             s.isPaused = false                // SpriteKit pauses the scene too when the view is paused
@@ -3109,6 +3364,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iglooItem.target = self
         iglooItem.state = ((UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true) ? .on : .off
         menu.addItem(iglooItem)
+
+        frostItem = NSMenuItem(title: "Frost When Away 🧊", action: #selector(toggleFrost), keyEquivalent: "")
+        frostItem.target = self
+        frostItem.state = frostOn ? .on : .off
+        menu.addItem(frostItem)
+
+        let freeze = NSMenuItem(title: "Freeze Screen Now", action: #selector(freezeNow), keyEquivalent: "f")
+        freeze.target = self
+        menu.addItem(freeze)
 
         let clear = NSMenuItem(title: "Clear Snow", action: #selector(clearSnow), keyEquivalent: "c")
         clear.target = self
@@ -3158,6 +3422,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🏠  Keep it safe: snowmen in front of the igloo stay put
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
+        🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
         """
