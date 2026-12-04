@@ -2600,8 +2600,8 @@ final class SnowScene: SKScene {
         b.dragging = false
         if b.carried {
             // A hard fling sends the whole snowman to the friend picked in the menu
-            if hypot(dragVel.dx, dragVel.dy) > Cfg.throwSpeed, let head = stack(from: b).last, let look = head.look,
-               onThrowSnowman?(look) == true {
+            if hypot(dragVel.dx, dragVel.dy) > Cfg.throwSpeed, let head = stack(from: b).last, let info = snowmanInfo(head: head),
+               onThrowSnowman?(info) == true {
                 b.carried = false
                 floatAway(head: head, toward: dragVel)
                 return
@@ -2697,7 +2697,7 @@ final class SnowScene: SKScene {
     /// Set by the app: sends a snowball of this radius to the picked friend; false if nobody is picked
     var onThrow: ((CGFloat) -> Bool)?
     /// Same for a whole snowman (its face and outfit)
-    var onThrowSnowman: (((face: Int, outfit: Int)) -> Bool)?
+    var onThrowSnowman: ((SnowmanInfo) -> Bool)?
 
     /// The thrown ball whooshes away into the distance
     func throwAway(_ b: Snowball) {
@@ -2806,12 +2806,12 @@ final class SnowScene: SKScene {
         }
     }
 
-    /// A friend's snowman appears on the snow, wearing the same face and outfit
-    func catchSnowman(face: Int, outfit: Int, from: String) {
-        guard let g = ground, let bt = ballTex, let st = speckTex else { return }
-        let x = rnd(size.width * 0.15, size.width * 0.85)
+    /// A friend's snowman drops in from above the screen in one piece and lands on its feet
+    func catchSnowman(face: Int, outfit: Int, radii: [CGFloat], from: String) {
+        guard let bt = ballTex, let st = speckTex else { return }
+        let x = visibleLandingX(margin: radii.max() ?? 30)
         var built: [Snowball] = []
-        for (i, rr) in [CGFloat(34), 26, 19].enumerated() {
+        for (i, rr) in radii.enumerated() {
             let b = Snowball(body: bt, specks: st)
             b.r = rr
             b.x = x
@@ -2819,25 +2819,42 @@ final class SnowScene: SKScene {
                 b.below = below
                 b.y = below.y + below.r + rr * 0.82
             } else {
-                b.pile = g
-                b.y = g.topY + rr - 1.5
+                b.y = size.height + rr + 20            // starts just above the top of the screen
             }
-            b.node.zPosition = 6.5 + CGFloat(i) * 0.3
+            b.node.zPosition = 8 + CGFloat(i) * 0.3
             b.layout()
             world.addChild(b.node)
             balls.append(b)
             built.append(b)
         }
         makeSnowman(built, lookFace: face, lookOutfit: outfit)
-        for _ in 0..<16 {
-            spawnClump(at: CGPoint(x: x + rnd(-40, 40), y: g.topY + rnd(0, 60)), vel: CGVector(dx: rnd(-120, 120), dy: rnd(60, 200)), sourceID: -3)
-        }
+        built[0].carried = true                        // falls as one piece (see stepBalls)
+        built[0].drop(vel: CGVector(dx: rnd(-40, 40), dy: -120))
         if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.play() }
-        showTag("⛄ from \(from)", at: CGPoint(x: x, y: built[2].y + 19 + 50))
+        showTag("⛄ from \(from)", at: CGPoint(x: x, y: size.height - 60))
+    }
+
+    /// A spot where something dropped from the top lands in sight: a visible window top, the Dock, the igloo
+    /// or ground that no window covers
+    func visibleLandingX(margin m: CGFloat) -> CGFloat {
+        let hi = max(m + 1, size.width - m)
+        for _ in 0..<60 {
+            let x = rnd(m, hi)
+            guard let p = landingSurface(x: x, from: size.height + 2000, to: -2000) else { continue }
+            if p === ground, let c = p.col(at: x), p.occ[c] { continue }   // that ground is behind a window
+            return x
+        }
+        return rnd(m, hi)
+    }
+
+    /// Face, outfit and ball sizes (bottom to top) of the snowman this head belongs to
+    func snowmanInfo(head: Snowball) -> SnowmanInfo? {
+        guard let look = head.look else { return nil }
+        return SnowmanInfo(face: look.face, outfit: look.outfit, radii: stack(from: base(of: head)).map { $0.r })
     }
 
     /// Your newest snowman floats away (to be sent to a friend); returns its look, or nil if there is none
-    func sendAwaySnowman() -> (face: Int, outfit: Int)? {
+    func sendAwaySnowman() -> SnowmanInfo? {
         guard let head = balls.last(where: { $0.look != nil && $0.decor != nil && !$0.falling && !$0.dragging && $0.below != nil })
         else { return nil }
         return floatAway(head: head)
@@ -2845,8 +2862,8 @@ final class SnowScene: SKScene {
 
     /// The whole snowman flies off (in the throw direction) and disappears
     @discardableResult
-    func floatAway(head: Snowball, toward v: CGVector = CGVector(dx: 0, dy: 900)) -> (face: Int, outfit: Int)? {
-        guard let look = head.look else { return nil }
+    func floatAway(head: Snowball, toward v: CGVector = CGVector(dx: 0, dy: 900)) -> SnowmanInfo? {
+        guard let info = snowmanInfo(head: head) else { return nil }
         for b in stack(from: base(of: head)) {
             if let i = balls.firstIndex(where: { $0 === b }) { balls.remove(at: i) }
             b.node.run(.sequence([
@@ -2856,7 +2873,7 @@ final class SnowScene: SKScene {
             ]))
         }
         if let snd = NSSound(named: "Blow")?.copy() as? NSSound { snd.volume = 0.5; snd.play() }
-        return look
+        return info
     }
 
     // MARK: Snowballs
@@ -3354,7 +3371,15 @@ final class SnowScene: SKScene {
 /// What a friend's Mac sent us, already checked
 enum Incoming {
     case ball(r: CGFloat, from: String)
-    case snowman(face: Int, outfit: Int, from: String)
+    case snowman(face: Int, outfit: Int, radii: [CGFloat], from: String)
+}
+
+/// A snowman as it travels between Macs: its look and its three ball sizes, bottom to top
+struct SnowmanInfo {
+    var face: Int
+    var outfit: Int
+    var radii: [CGFloat]
+    static let defaultRadii: [CGFloat] = [34, 26, 19]
 }
 
 /// Finds other Macs running WinterIsComing on the same network and passes snowballs back and forth.
@@ -3458,7 +3483,10 @@ final class SnowNet {
             guard let r = (o["r"] as? NSNumber)?.doubleValue, r.isFinite else { return nil }
             return .ball(r: min(max(CGFloat(r), 8), Cfg.ballMaxRadius), from: from)
         case "snowman":
-            return .snowman(face: (o["face"] as? Int) ?? -1, outfit: (o["outfit"] as? Int) ?? -1, from: from)
+            var radii = ((o["radii"] as? [NSNumber]) ?? []).map { $0.doubleValue }.filter { $0.isFinite }
+                .map { min(max(CGFloat($0), 8), Cfg.ballMaxRadius) }
+            if radii.count != 3 { radii = SnowmanInfo.defaultRadii }
+            return .snowman(face: (o["face"] as? Int) ?? -1, outfit: (o["outfit"] as? Int) ?? -1, radii: radii, from: from)
         default:
             return nil
         }
@@ -3630,9 +3658,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return net.send(["v": 1, "kind": "ball", "r": Double(r), "from": myName], to: t)
     }
 
-    func throwSnowman(_ l: (face: Int, outfit: Int)) -> Bool {
+    func throwSnowman(_ s: SnowmanInfo) -> Bool {
         guard fightsOn, let t = throwTarget else { return false }
-        return net.send(["v": 1, "kind": "snowman", "face": l.face, "outfit": l.outfit, "from": myName], to: t)
+        return net.send(snowmanMessage(s), to: t)
+    }
+
+    func snowmanMessage(_ s: SnowmanInfo) -> [String: Any] {
+        ["v": 1, "kind": "snowman", "face": s.face, "outfit": s.outfit, "radii": s.radii.map { Double($0) }, "from": myName]
     }
 
     /// Something arrived from a friend: show it on the screen you're looking at
@@ -3642,10 +3674,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch m {
         case let .ball(r, from):
             sc.catchSnowball(r: r, from: from)
-        case let .snowman(face, outfit, from):
+        case let .snowman(face, outfit, radii, from):
             let f = (0..<SnowmanLook.faceCount).contains(face) ? face : Int.random(in: 0..<SnowmanLook.faceCount)
             let o = (0..<SnowmanLook.outfitCount).contains(outfit) ? outfit : Int.random(in: 0..<SnowmanLook.outfitCount)
-            sc.catchSnowman(face: f, outfit: o, from: from)
+            sc.catchSnowman(face: f, outfit: o, radii: radii, from: from)
         }
     }
 
@@ -3679,10 +3711,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func sendSnowman(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String, net.peers[name] != nil else { return }
-        var look: (face: Int, outfit: Int)?
-        for s in scenes where look == nil { look = s.sendAwaySnowman() }
-        let l = look ?? (Int.random(in: 0..<SnowmanLook.faceCount), Int.random(in: 0..<SnowmanLook.outfitCount))
-        net.send(["v": 1, "kind": "snowman", "face": l.face, "outfit": l.outfit, "from": myName], to: name)
+        var info: SnowmanInfo?
+        for s in scenes where info == nil { info = s.sendAwaySnowman() }
+        let i = info ?? SnowmanInfo(face: Int.random(in: 0..<SnowmanLook.faceCount),
+                                    outfit: Int.random(in: 0..<SnowmanLook.outfitCount), radii: SnowmanInfo.defaultRadii)
+        net.send(snowmanMessage(i), to: name)
     }
 
     @objc func sessionResigned() {
