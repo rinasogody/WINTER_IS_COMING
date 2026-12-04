@@ -1943,6 +1943,16 @@ struct Outfit {
     var standX: CGFloat = 0      // where he walks to before digging
     var nextPuff: CGFloat = 1.5
     var pileID: Int?
+    var knocked: CGFloat = 0     // seconds left lying dazed on his back
+    var tilt: CGFloat = 0        // how far he has toppled over (0 = standing, 1.45 = flat on his back)
+    var buried: CGFloat = 0      // 0 = free, 1 = completely snowed under
+    var digOut: CGFloat = 0      // countdown to the next shovelful while digging himself out
+    var hop: CGFloat = 0         // little jump when he bursts out of the snow
+    var pokes = 0
+    var throwBackIn: CGFloat = -1   // countdown to lobbing a snowball back at you
+    let dizzy = SKNode()         // stars and a halo circling his head while he's dazed (lives in the world so it doesn't topple)
+    var stars: [SKNode] = []
+    let mound = SKShapeNode()    // the snow heap he's buried in
 
     static let bladeTip = CGPoint(x: 12, y: -8)    // in shovel coordinates
 
@@ -2019,14 +2029,85 @@ struct Outfit {
 
         node.alpha = 0
         parent.addChild(node)
+
+        // Dazed: a wobbly golden halo with little stars spinning around it
+        let haloGlow = L.oval(dizzy, CGRect(x: -9, y: -2.6, width: 18, height: 5.2), .clear)
+        haloGlow.strokeColor = L.rgb(1, 0.9, 0.4, 0.35)
+        haloGlow.lineWidth = 3
+        let halo = L.oval(dizzy, CGRect(x: -8, y: -2.2, width: 16, height: 4.4), .clear)
+        halo.strokeColor = L.gold
+        halo.lineWidth = 1.2
+        let starColors = [L.gold, L.white, L.rgb(1, 0.6, 0.8), L.rgb(0.6, 0.85, 1), L.gold]
+        for c in starColors {
+            let st = SKNode()
+            L.fill(st, L.star(0, 0, 2.6), c)
+            dizzy.addChild(st)
+            stars.append(st)
+        }
+        dizzy.zPosition = 6.47
+        dizzy.alpha = 0
+        parent.addChild(dizzy)
+
+        mound.fillColor = L.rgb(0.98, 0.99, 1.0)
+        mound.strokeColor = L.rgb(0.70, 0.80, 0.93)
+        mound.lineWidth = 1
+        mound.zPosition = 6.42
+        parent.addChild(mound)
     }
 
-    func remove() { node.removeFromParent() }
+    func remove() {
+        node.removeFromParent()
+        dizzy.removeFromParent()
+        mound.removeFromParent()
+    }
+
+    var isBuried: Bool { buried > 0.12 }
+    var moundHeight: CGFloat { 34 * Cfg.elfScale * min(1, buried) }
+
+    /// Middle of his body, wherever he is lying or standing
+    var center: CGPoint {
+        node.parent.map { $0.convert(CGPoint(x: 0, y: 12), from: body) } ?? CGPoint(x: x, y: y + 12)
+    }
+
+    /// Does something round at p (radius r) hit him?
+    func hits(_ p: CGPoint, radius r: CGFloat) -> Bool {
+        guard node.alpha > 0.5, !node.isHidden else { return false }
+        let c = isBuried ? CGPoint(x: x, y: y + moundHeight * 0.5) : center
+        return hypot(p.x - c.x, p.y - c.y) < r + 12 * Cfg.elfScale
+    }
+
+    /// Redraw the snow heap for the current amount of snow on him
+    func updateMound() {
+        guard buried > 0.01 else { mound.path = nil; return }
+        let h = moundHeight, w = 15 * Cfg.elfScale * (0.7 + 0.3 * min(1, buried))
+        let p = CGMutablePath()
+        p.move(to: CGPoint(x: -w * 1.25, y: 0))
+        p.addCurve(to: CGPoint(x: -w * 0.2, y: h), control1: CGPoint(x: -w * 1.1, y: h * 0.7), control2: CGPoint(x: -w * 0.8, y: h))
+        p.addQuadCurve(to: CGPoint(x: w * 0.35, y: h * 0.92), control: CGPoint(x: w * 0.1, y: h * 1.08))
+        p.addCurve(to: CGPoint(x: w * 1.25, y: 0), control1: CGPoint(x: w * 0.9, y: h * 0.9), control2: CGPoint(x: w * 1.15, y: h * 0.5))
+        p.closeSubpath()
+        mound.path = p
+        mound.position = CGPoint(x: x, y: y)
+        mound.alpha = node.alpha
+        mound.xScale += (1 - mound.xScale) * 0.25
+        mound.yScale += (1 - mound.yScale) * 0.25
+    }
 
     /// Lay out the body for the current state and time
     func pose() {
-        node.position = CGPoint(x: x, y: y)
+        node.position = CGPoint(x: x, y: y + hop)
         node.xScale = facing * Cfg.elfScale
+        node.zRotation = facing * tilt              // topples over backwards
+        if tilt > 0.05 {
+            // On his back: legs kicking in the air, shovel waving about
+            legL.zRotation = 0.5 + 0.5 * sin(phase * 7)
+            legR.zRotation = 0.5 + 0.5 * sin(phase * 7 + 2)
+            shovel.zRotation = 1.1 + 0.3 * sin(phase * 3)
+            shovel.position.x = 2.5
+            body.zRotation = 0
+            body.position.y = 0
+            return
+        }
         switch state {
         case .walking:
             let s = sin(phase * 14)
@@ -2100,6 +2181,8 @@ final class SnowScene: SKScene {
     var elf: ShovelElf?
     var elfOn = (UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true   // on by default
     static let dockID = -2
+    static let elfID = -4                        // snow thrown by the elf (never buries him)
+    var elfBubble: SKNode?
     var origin = CGPoint.zero      // this screen's bottom-left in global Cocoa coords
     var primaryH: CGFloat = 0      // height of the primary screen (for flipping CG coords)
     weak var screen: NSScreen?
@@ -2519,9 +2602,24 @@ final class SnowScene: SKScene {
             e.carried = 0
             e.load.alpha = 0
             e.node.alpha = 0
+            e.buried = 0
+            e.knocked = 0
+            e.tilt = 0
+            e.updateMound()
         }
         e.node.alpha = min(1, e.node.alpha + dt * 3)
         e.phase += dt
+        e.hop = max(0, e.hop - dt * 60)
+        if e.throwBackIn > 0 {
+            e.throwBackIn -= dt
+            if e.throwBackIn <= 0 { e.throwBackIn = -1; elfThrowsBack() }
+        }
+        updateDizzy(e)
+        if e.isBuried || e.knocked > 0 || e.tilt > 0.01 {
+            stepElfTrouble(e, dt)
+            elfStand(e, p, dt)
+            return
+        }
 
         // The deepest snow in his patch
         var deepest: (x: CGFloat, h: CGFloat)? = nil
@@ -2593,7 +2691,7 @@ final class SnowScene: SKScene {
                 let n = max(1, min(8, Int(e.carried / 3)))
                 for _ in 0..<n {
                     spawnClump(at: CGPoint(x: blade.x + rnd(-2, 2), y: blade.y + rnd(-2, 2)),
-                               vel: CGVector(dx: -rnd(170, 280), dy: rnd(140, 230)), sourceID: place.id)
+                               vel: CGVector(dx: -rnd(170, 280), dy: rnd(140, 230)), sourceID: SnowScene.elfID)
                 }
                 e.load.alpha = 0
                 e.carried = 0
@@ -2611,11 +2709,181 @@ final class SnowScene: SKScene {
             }
         }
 
-        // Stand on the snow (or the bare window top) under his feet
+        elfStand(e, p, dt)
+    }
+
+    /// Stand on the snow (or the bare window top) under his feet
+    func elfStand(_ e: ShovelElf, _ p: Pile, _ dt: CGFloat) {
         let ground = p.col(at: e.x).map { p.surface($0) } ?? p.topY
         e.y += (ground - e.y) * min(1, dt * 12)
         e.node.isHidden = p.col(at: e.x).map { p.occ[$0] } ?? false
+        e.mound.isHidden = e.node.isHidden
         e.pose()
+        e.updateMound()
+    }
+
+    /// Knocked over or snowed under: no work until he's back on his feet
+    func stepElfTrouble(_ e: ShovelElf, _ dt: CGFloat) {
+        e.load.alpha = 0
+        e.carried = 0
+        e.state = .resting
+        if e.isBuried {
+            e.knocked = 0
+            e.tilt = max(0, e.tilt - dt * 4)        // he gets up under the snow
+            e.digOut -= dt
+            if e.digOut <= 0 {
+                // A shovelful flies out of the top of the heap, which wobbles as he works
+                e.digOut = rnd(0.22, 0.45)
+                let top = CGPoint(x: e.x + rnd(-4, 4), y: e.y + e.moundHeight)
+                for _ in 0..<Int.random(in: 1...3) {
+                    spawnClump(at: top, vel: CGVector(dx: rnd(-170, 170), dy: rnd(170, 280)), sourceID: SnowScene.elfID)
+                }
+                e.buried -= rnd(0.05, 0.09)
+                e.mound.xScale = 1.12
+                e.mound.yScale = 0.9
+                if Int.random(in: 0..<7) == 0 { say(e, ["Mmmf!", "Dig dig dig…", "Almost…", "Who did this?!"].randomElement()!) }
+            }
+            if !e.isBuried { popOut(e) }
+            return
+        }
+        if e.knocked > 0 {
+            e.knocked -= dt
+            e.tilt = min(1.45, e.tilt + dt * 8)
+            if e.knocked <= 0 {
+                e.knocked = 0
+                if Bool.random() { say(e, ["Whoa…", "Where am I?", "Seeing stars…"].randomElement()!) }
+            }
+        } else {
+            e.tilt = max(0, e.tilt - dt * 2.5)      // gets back up, still a bit wobbly
+            if e.tilt <= 0.01 {
+                e.tilt = 0
+                e.pokes = 0
+                e.phase = 0
+            }
+        }
+    }
+
+    /// Stars and a halo spin around his head while he's dazed
+    func updateDizzy(_ e: ShovelElf) {
+        let on = (e.knocked > 0 || e.tilt > 0.3) && !e.isBuried
+        let target: CGFloat = on ? e.node.alpha : 0
+        e.dizzy.alpha += (target - e.dizzy.alpha) * 0.2
+        guard e.dizzy.alpha > 0.01 else { return }
+        e.dizzy.position = world.convert(CGPoint(x: 0, y: 27), from: e.body)
+        e.dizzy.zRotation = 0.15 * sin(t * 2.3)
+        let n = CGFloat(e.stars.count)
+        for (i, st) in e.stars.enumerated() {
+            let a = t * 4.5 + CGFloat(i) * 2 * .pi / n
+            st.position = CGPoint(x: cos(a) * 10, y: sin(a) * 3)
+            st.zRotation = t * 3
+            st.setScale(sin(a) > 0 ? 0.75 : 1.1)        // smaller at the back of the circle
+        }
+    }
+
+    /// A little speech bubble over his head
+    func say(_ e: ShovelElf, _ text: String) {
+        elfBubble?.removeFromParent()
+        let label = SKLabelNode(text: text)
+        label.fontName = "Helvetica-Bold"
+        label.fontSize = 9
+        label.fontColor = SnowmanLook.rgb(0.15, 0.2, 0.3)
+        label.verticalAlignmentMode = .center
+        let w = label.frame.width + 10, h: CGFloat = 15
+        let bubble = SKShapeNode(rect: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), cornerRadius: 6)
+        bubble.fillColor = SnowmanLook.rgb(1, 1, 1, 0.95)
+        bubble.strokeColor = SnowmanLook.rgb(0.6, 0.7, 0.85)
+        bubble.lineWidth = 0.8
+        let tail = SnowmanLook.fill(bubble, SnowmanLook.poly([CGPoint(x: -3, y: -h / 2 + 0.5), CGPoint(x: 3, y: -h / 2 + 0.5),
+                                                              CGPoint(x: -4, y: -h / 2 - 5)]), SnowmanLook.rgb(1, 1, 1, 0.95))
+        tail.zPosition = -0.01
+        bubble.addChild(label)
+        let top = e.isBuried ? e.y + e.moundHeight : max(e.center.y + 14, e.y + 30 * Cfg.elfScale)
+        bubble.position = CGPoint(x: e.x + 4, y: top + 12)
+        bubble.zPosition = 6.48
+        bubble.setScale(0.2)
+        world.addChild(bubble)
+        bubble.run(.sequence([.scale(to: 1, duration: 0.12), .wait(forDuration: 1.3), .fadeOut(withDuration: 0.3), .removeFromParent()]))
+        elfBubble = bubble
+    }
+
+    /// Clicked on: he topples over, dazed
+    func pokeElf(_ e: ShovelElf, at m: CGPoint) {
+        for _ in 0..<5 {        // a burst of sparkles where he was poked
+            let st = SnowmanLook.fill(world, SnowmanLook.star(0, 0, 2.2, points: 4, inner: 0.35), SnowmanLook.gold)
+            st.position = m
+            st.zPosition = 6.48
+            st.run(.sequence([.group([.moveBy(x: rnd(-16, 16), y: rnd(-6, 18), duration: 0.5), .fadeOut(withDuration: 0.5),
+                                      .rotate(byAngle: 3, duration: 0.5)]), .removeFromParent()]))
+        }
+        if e.isBuried {
+            e.buried -= 0.12             // poking the heap helps him dig out
+            e.mound.xScale = 1.15
+            say(e, ["Thanks!", "A little help!", "Keep going!"].randomElement()!)
+            if !e.isBuried { popOut(e) }
+            return
+        }
+        e.pokes += 1
+        e.knocked = min(6, max(e.knocked, 0) + 2.6)
+        let lines = e.pokes > 3 ? ["Not again!", "Seriously?!", "I'm telling Santa!"] : ["Hey!", "Ouch!", "Whoa!", "I'm working here!"]
+        say(e, lines.randomElement()!)
+    }
+
+    /// Snow lands on him; enough of it buries him
+    func buryElf(_ e: ShovelElf, _ amount: CGFloat) {
+        let was = e.isBuried
+        e.buried = min(1.15, e.buried + amount)
+        if !was && e.isBuried {
+            e.digOut = 0.9                // a moment of shock before he starts digging
+            say(e, ["Mmmf!", "Hey!", "Brrr!"].randomElement()!)
+        }
+    }
+
+    /// A snowball hits him: a small one knocks him over, a big one buries him
+    func snowballHitsElf(_ e: ShovelElf, _ b: Snowball) {
+        for _ in 0..<min(10, Int(b.r * 0.5) + 2) {
+            spawnClump(at: CGPoint(x: b.x + rnd(-b.r, b.r) * 0.5, y: b.y), vel: CGVector(dx: rnd(-120, 120), dy: rnd(60, 160)),
+                       sourceID: SnowScene.elfID)
+        }
+        let amount = b.r * b.r / 380
+        if amount < 0.3 && !e.isBuried {
+            e.knocked = max(e.knocked, 1.8)
+            e.buried = min(1.15, e.buried + amount * 0.3)
+            say(e, ["Hey!", "Oof!", "Bullseye…"].randomElement()!)
+        } else {
+            buryElf(e, amount)
+        }
+    }
+
+    /// Free at last: snow flies everywhere, he hops out, and sometimes throws one back at you
+    func popOut(_ e: ShovelElf) {
+        for k in 0..<12 {
+            let a = CGFloat(k) / 12 * .pi
+            spawnClump(at: CGPoint(x: e.x, y: e.y + e.moundHeight * 0.6),
+                       vel: CGVector(dx: cos(a) * rnd(120, 220), dy: sin(a) * rnd(150, 260)), sourceID: SnowScene.elfID)
+        }
+        e.buried = 0
+        e.hop = 9
+        e.state = .resting
+        e.phase = 0
+        say(e, ["Ta-da!", "Free!", "Brrr!", "Ha! Missed me!"].randomElement()!)
+        if Int.random(in: 0..<10) < 7 { e.throwBackIn = 0.9 }
+    }
+
+    /// Revenge: a snowball lobbed at your cursor
+    func elfThrowsBack() {
+        guard let e = elf, !e.isBuried, e.knocked == 0, e.node.alpha > 0.5, !e.node.isHidden else { return }
+        let target = mouse()
+        let start = world.convert(ShovelElf.bladeTip, from: e.shovel)
+        let dx = target.x - start.x, dy = target.y - start.y
+        e.facing = dx >= 0 ? 1 : -1
+        let flight: CGFloat = 0.75
+        let vx = max(-1500, min(1500, dx / 0.49))                       // clumps slow down sideways as they fly
+        let vy = max(-400, min(1500, dy / flight + 0.5 * Cfg.gravity * flight))
+        for _ in 0..<5 {
+            spawnClump(at: CGPoint(x: start.x + rnd(-2, 2), y: start.y + rnd(-2, 2)),
+                       vel: CGVector(dx: vx + rnd(-25, 25), dy: vy + rnd(-25, 25)), sourceID: SnowScene.elfID)
+        }
+        say(e, ["Take that!", "Snowball fight!", "Gotcha!"].randomElement()!)
     }
 
     // MARK: Igloo
@@ -2804,7 +3072,7 @@ final class SnowScene: SKScene {
     func updateMouseCapture() {
         guard let w = view?.window else { return }
         let m = mouse()
-        let capture = dragBall != nil || ballAt(m) != nil || frostAt(m) != nil
+        let capture = dragBall != nil || ballAt(m) != nil || frostAt(m) != nil || elfAt(m) != nil
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
     }
 
@@ -2840,8 +3108,21 @@ final class SnowScene: SKScene {
         return st.count >= 3 && st[st.count - 1].decor != nil
     }
 
+    /// The elf (or the snow heap he's buried in) under a point
+    func elfAt(_ m: CGPoint) -> ShovelElf? {
+        guard let e = elf, e.node.alpha > 0.5, !e.node.isHidden else { return nil }
+        if e.isBuried {
+            return abs(m.x - e.x) < 16 * Cfg.elfScale && m.y >= e.y && m.y <= e.y + e.moundHeight + 4 ? e : nil
+        }
+        return hypot(m.x - e.center.x, m.y - e.center.y) < 16 * Cfg.elfScale ? e : nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
+        if let e = elfAt(m) {
+            pokeElf(e, at: m)
+            return
+        }
         guard let grabbed = ballAt(m) else {
             if let s = frostAt(m) { shatter(s, from: m) }
             return
@@ -3103,7 +3384,10 @@ final class SnowScene: SKScene {
                 b.x += b.vel.dx * dt
                 b.y += b.vel.dy * dt
                 b.specks.zRotation -= b.vel.dx * dt / b.r
-                if b.vel.dy < 0, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r) {
+                if !b.carried, let e = elf, e.hits(CGPoint(x: b.x, y: b.y), radius: b.r) {
+                    snowballHitsElf(e, b)            // splat! right on the elf
+                    gone = true
+                } else if b.vel.dy < 0, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r) {
                     if b.carried {
                         land(b, on: p)               // a snowman lands on its feet
                         b.carried = false
@@ -3382,7 +3666,12 @@ final class SnowScene: SKScene {
             }
 
             var gone = false
-            if p.y < prevY {
+            // Flying clumps of snow (not his own) that hit the elf pile up on him
+            if f.isClump && f.ignoreID != SnowScene.elfID, let e = elf, e.hits(p, radius: 2) {
+                buryElf(e, 0.035)
+                gone = true
+            }
+            if !gone && p.y < prevY {
                 // The igloo yard sits on the Dock, in front of everything: check it first
                 if !gone, let y = iglooPile, let c = y.col(at: p.x) {
                     let s = y.surface(c)
@@ -3714,7 +4003,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ⛄  Build a snowman: stack three snowballs
         🧤  Move a snowman: drag any part of it (hold ⌥ Option to take it apart)
         🏠  Keep it safe: snowmen in front of the igloo stay put
-        🧝  Meet the elf: he keeps the snow away from the clock
+        🧝  Meet the elf: he keeps the snow away from the clock. Poke him, or bury him in snow!
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
