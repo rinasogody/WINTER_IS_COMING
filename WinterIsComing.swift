@@ -26,7 +26,10 @@ enum Cfg {
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
     static let ballMaxRadius: CGFloat = 50   // and stops growing at this size
-    static let maxBalls = 20                 // oldest resting snowballs are removed beyond this
+    static let maxBalls = 20                 // oldest resting snowballs are removed beyond this (never snowmen)
+    static let iglooWidth: CGFloat = 150     // width of the igloo
+    static let iglooYard: CGFloat = 260      // width of the snowy yard in front of the igloo, where snowmen are safe
+    static let iglooMargin: CGFloat = 24     // distance of the igloo from the right edge of the main screen
     static let lightSpacing: CGFloat = 24    // distance between fairy light bulbs
     static let lightSpan: CGFloat = 130      // distance between the points where the wire is "hooked"
     static let lightSag: CGFloat = 14        // how far the wire droops between hooks
@@ -231,6 +234,7 @@ let layers: [Layer] = [
     var dragging = false
     var vel = CGVector.zero
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
+    var carried = false          // bottom ball of a whole snowman that is being carried or falling in one piece
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
         body = SKSpriteNode(texture: bodyTex)
@@ -1941,6 +1945,10 @@ final class SnowScene: SKScene {
     var speckTex: SKTexture?
     var bulbTex: SKTexture?
     var lastFace = -1, lastOutfit = -1
+    var iglooPile: Pile?                         // the igloo's yard: never moves or melts, so snowmen there stay put
+    var iglooNode: SKNode?
+    var iglooOn = (UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true   // on by default
+    var dockMisses = 0                           // reads of the Dock that failed in a row
     static let dockID = -2
     var origin = CGPoint.zero      // this screen's bottom-left in global Cocoa coords
     var primaryH: CGFloat = 0      // height of the primary screen (for flipping CG coords)
@@ -1967,6 +1975,7 @@ final class SnowScene: SKScene {
         for b in balls where b.pile === ground { b.drop(vel: .zero) }
         ground?.remove()
         ground = Pile(minX: 0, topY: 0, width: size.width, maxH: Cfg.groundPileMax, parent: world)
+        buildIgloo()
     }
 
     func clearAll() {
@@ -1975,6 +1984,8 @@ final class SnowScene: SKScene {
         dockPile?.redraw()
         ground?.clear()
         ground?.redraw()
+        iglooPile?.clear()
+        iglooPile?.redraw()
         for b in balls { b.node.removeFromParent() }
         balls.removeAll()
     }
@@ -2119,6 +2130,164 @@ final class SnowScene: SKScene {
         }
     }
 
+    // MARK: Igloo
+
+    var isPrimaryScreen: Bool { screen == nil || screen == NSScreen.screens.first }
+
+    func setIgloo(_ on: Bool) {
+        iglooOn = on
+        UserDefaults.standard.set(on, forKey: "igloo")
+        buildIgloo()
+    }
+
+    /// The igloo sits at the bottom right of the main screen. Its snowy yard never moves or melts,
+    /// so snowmen standing there stay put, whatever happens to your windows and the Dock.
+    func buildIgloo() {
+        let residents = balls.filter { $0.pile != nil && $0.pile === iglooPile }
+        iglooNode?.removeFromParent()
+        iglooNode = nil
+        iglooPile?.remove()
+        iglooPile = nil
+        let W = Cfg.iglooWidth, yardW = Cfg.iglooYard
+        guard iglooOn, isPrimaryScreen, tex != nil, size.width > W + yardW + Cfg.iglooMargin + 100 else {
+            for b in residents { b.drop(vel: .zero) }
+            return
+        }
+        let L = SnowmanLook.self
+        let node = SKNode()
+        let iceFill = L.rgb(0.93, 0.96, 1.0)
+        let iceLine = L.rgb(0.70, 0.80, 0.93)
+        let warm = L.rgb(1.0, 0.68, 0.28)
+        let iglooX = size.width - Cfg.iglooMargin - W        // left edge of the dome
+        let base: CGFloat = 6
+        let cx = iglooX + W / 2, rx = W / 2, ry: CGFloat = W * 0.62
+        let yardX = iglooX - yardW + 6
+        let yardTop: CGFloat = 16
+
+        /// Upper half of an ellipse, as a closed shape
+        func dome(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGPath {
+            let p = CGMutablePath()
+            p.addArc(center: .zero, radius: 1, startAngle: 0, endAngle: .pi, clockwise: false,
+                     transform: CGAffineTransform(translationX: x, y: y).scaledBy(x: a, y: b))
+            p.closeSubpath()
+            return p
+        }
+        func halfWidth(_ y: CGFloat, _ a: CGFloat, _ b: CGFloat, _ y0: CGFloat) -> CGFloat {
+            let d = (y - y0) / b
+            return d >= 1 ? 0 : a * (1 - d * d).squareRoot()
+        }
+
+        // Snow bank under the yard
+        let bank = L.box(node, CGRect(x: yardX - 8, y: -12, width: yardW + 20 + W, height: yardTop + 12), L.rgb(0.98, 0.99, 1.0), corner: 14)
+        bank.strokeColor = iceLine
+        bank.lineWidth = 1.5
+        bank.zPosition = 4.6
+
+        // Warm light spilling out of the doorway onto the snow
+        let spill = L.oval(node, CGRect(x: iglooX - 95, y: yardTop - 6, width: 110, height: 16), L.rgb(1.0, 0.7, 0.3, 0.28))
+        spill.zPosition = 5.2
+        L.pulse(spill, 1.06, 0.9)
+
+        // The dome
+        let body = L.fill(node, dome(cx, base, rx, ry), iceFill, outline: iceLine, width: 2)
+        body.zPosition = 5.6
+        let shine = L.fill(node, dome(cx - rx * 0.14, base, rx * 0.78, ry * 0.9), L.rgb(1, 1, 1, 0.55))
+        shine.zPosition = 5.61
+
+        // Ice blocks: rows, with joints that don't line up from one row to the next
+        let blocks = SKNode()
+        blocks.zPosition = 5.62
+        let rows = 5
+        for k in 0..<rows {
+            let yb = base + ry * CGFloat(k) / CGFloat(rows)
+            let yt = base + ry * CGFloat(k + 1) / CGFloat(rows)
+            if k > 0 {
+                let hw = halfWidth(yb, rx, ry, base)
+                L.stroke(blocks, L.line(CGPoint(x: cx - hw, y: yb), CGPoint(x: cx + hw, y: yb)), iceLine, 1.2)
+            }
+            let hw = halfWidth(yt, rx, ry, base)
+            let n = max(2, rows + 1 - k)
+            for j in 1..<n {
+                let f = (CGFloat(j) + (k % 2 == 0 ? 0 : 0.5)) / CGFloat(n)
+                guard f < 1 else { continue }
+                let x = cx - hw + 2 * hw * f
+                L.stroke(blocks, L.line(CGPoint(x: x, y: yb + 1), CGPoint(x: x, y: yt - 1)), iceLine, 1.2)
+            }
+        }
+        node.addChild(blocks)
+
+        // Snow on top
+        let cap = L.oval(node, CGRect(x: cx - 42, y: base + ry - 12, width: 74, height: 20), L.white)
+        cap.zPosition = 5.65
+        L.dot(node, cx + 26, base + ry - 9, 9, L.white).zPosition = 5.65
+
+        // Entrance tunnel facing the yard, with a dark doorway and a flickering warm glow inside
+        let tx = iglooX + 6, trx: CGFloat = 40, tryy: CGFloat = 52
+        let tunnel = L.fill(node, dome(tx, base, trx, tryy), iceFill, outline: iceLine, width: 2)
+        tunnel.zPosition = 5.7
+        for y in [base + tryy * 0.4, base + tryy * 0.75] {
+            let hw = halfWidth(y, trx, tryy, base)
+            L.stroke(node, L.line(CGPoint(x: tx - hw, y: y), CGPoint(x: tx + hw, y: y)), iceLine, 1.2).zPosition = 5.71
+        }
+        let door = L.fill(node, dome(tx - 8, base, 20, 34), L.rgb(0.10, 0.12, 0.22))
+        door.zPosition = 5.72
+        let glow = L.fill(node, dome(tx - 8, base, 14, 24), warm)
+        glow.zPosition = 5.73
+        glow.run(.repeatForever(.sequence([
+            .fadeAlpha(to: 0.55, duration: 0.18), .fadeAlpha(to: 0.85, duration: 0.25),
+            .fadeAlpha(to: 0.65, duration: 0.12), .fadeAlpha(to: 0.9, duration: 0.3),
+        ])))
+
+        // Icicles along the tunnel
+        for k in 0..<5 {
+            let a = CGFloat.pi * (0.62 + 0.07 * CGFloat(k))
+            let x = tx + cos(a) * trx, y = base + sin(a) * tryy
+            let len = CGFloat([7, 11, 6, 9, 5][k])
+            L.fill(node, L.poly([CGPoint(x: x - 2.2, y: y + 1), CGPoint(x: x + 2.2, y: y + 1), CGPoint(x: x, y: y - len)]),
+                   L.rgb(0.80, 0.90, 1.0, 0.9)).zPosition = 5.74
+        }
+
+        // A string of fairy lights over the dome
+        let lights = SKNode()
+        lights.zPosition = 5.75
+        let colors = LightString.colors
+        var wire: [CGPoint] = []
+        for k in 0...20 {
+            let a = CGFloat.pi * (0.12 + 0.76 * CGFloat(k) / 20)
+            wire.append(CGPoint(x: cx + cos(a) * rx * 0.86, y: base + sin(a) * ry * 0.8 - 3 * sin(CGFloat(k) * .pi / 2.5)))
+        }
+        L.stroke(lights, L.poly(wire, closed: false), L.rgb(0.08, 0.2, 0.1, 0.9), 1.2)
+        for k in stride(from: 1, to: 20, by: 2) {
+            let b = L.dot(lights, wire[k].x, wire[k].y - 3, 3, colors[(k / 2) % colors.count])
+            let halo = L.dot(lights, wire[k].x, wire[k].y - 3, 7, colors[(k / 2) % colors.count].withAlphaComponent(0.25))
+            L.twinkle(b, 0.6)
+            L.twinkle(halo, 0.6)
+        }
+        node.addChild(lights)
+
+        // A little flag on top
+        let pole = SKNode()
+        pole.position = CGPoint(x: cx + 8, y: base + ry - 2)
+        pole.zPosition = 5.66
+        L.stroke(pole, L.line(.zero, CGPoint(x: 0, y: 34)), L.rgb(0.45, 0.32, 0.2), 1.6)
+        let flag = SKNode()
+        flag.position = CGPoint(x: 0, y: 34)
+        L.fill(flag, L.poly([.zero, CGPoint(x: 22, y: -6), CGPoint(x: 0, y: -12)]), L.rgb(0.85, 0.15, 0.2))
+        pole.addChild(flag)
+        L.forever(flag, [.scaleX(to: 0.75, duration: 0.45), .scaleX(to: 1, duration: 0.45)])
+        node.addChild(pole)
+
+        world.addChild(node)
+        iglooNode = node
+
+        let yard = Pile(minX: yardX, topY: yardTop, width: yardW, maxH: 12, parent: world)
+        iglooPile = yard
+        for b in residents {
+            b.pile = yard
+            land(b, on: yard)
+        }
+    }
+
     // MARK: Dragging & snowmen
 
     /// The overlay normally lets every click through. Only while the mouse is over a snowball (or dragging one)
@@ -2154,20 +2323,37 @@ final class SnowScene: SKScene {
         return out
     }
 
+    /// Is this the bottom ball of a finished snowman?
+    func isSnowman(_ b: Snowball) -> Bool {
+        guard b.below == nil else { return false }
+        let st = stack(from: b)
+        return st.count >= 3 && st[st.count - 1].decor != nil
+    }
+
     override func mouseDown(with event: NSEvent) {
         let m = event.location(in: self)
-        guard let b = ballAt(m) else { return }
-        // Anything stacked on top of the grabbed ball tumbles off
-        var a = above(b)
-        while let x = a {
-            a = above(x)
-            x.drop(vel: CGVector(dx: rnd(-50, 50), dy: rnd(40, 100)))
+        guard let grabbed = ballAt(m) else { return }
+        var b = grabbed
+        if isSnowman(base(of: grabbed)) && !event.modifierFlags.contains(.option) {
+            // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
+            b = base(of: grabbed)
+            b.carried = true
+            b.pile = nil
+            b.dragging = true
+            for (i, x) in stack(from: b).enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
+        } else {
+            // Anything stacked on top of the grabbed ball tumbles off
+            var a = above(b)
+            while let x = a {
+                a = above(x)
+                x.drop(vel: CGVector(dx: rnd(-50, 50), dy: rnd(40, 100)))
+            }
+            removeDecor(stackOf: b)
+            b.pile = nil
+            b.below = nil
+            b.dragging = true
+            b.node.zPosition = 8                 // in front while dragging
         }
-        removeDecor(stackOf: b)
-        b.pile = nil
-        b.below = nil
-        b.dragging = true
-        b.node.zPosition = 8                 // in front while dragging
         dragBall = b
         activeBall = nil
         dragOffset = CGPoint(x: b.x - m.x, y: b.y - m.y)
@@ -2183,6 +2369,11 @@ final class SnowScene: SKScene {
         guard let b = dragBall else { return }
         dragBall = nil
         b.dragging = false
+        if b.carried {
+            // Let go of a snowman: it drops gently and lands in one piece on whatever is below
+            b.drop(vel: CGVector(dx: max(-300, min(300, dragVel.dx * 0.3)), dy: 0))
+            return
+        }
         if let target = stackTarget(for: b) {
             b.below = target
             b.vel = .zero
@@ -2275,6 +2466,7 @@ final class SnowScene: SKScene {
             if m.y >= p.topY - 6 && m.y <= p.topY + 2 * b.r + 8 { return p }
         }
         if let d = dockPile, mouseOver(d, m) { return d }
+        if let y = iglooPile, mouseOver(y, m) { return y }
         if let dr = dockRect, dr.contains(m) { return nil }
         for item in order {
             if let p = piles[item.id], mouseOver(p, m) { return p }
@@ -2373,7 +2565,9 @@ final class SnowScene: SKScene {
 
     func trimBalls() {
         while balls.count > Cfg.maxBalls,
-              let i = balls.firstIndex(where: { !$0.falling && !$0.dragging && $0.decor == nil && $0 !== activeBall }) {
+              let i = balls.firstIndex(where: { b in
+                  !b.falling && !b.dragging && b.decor == nil && b !== activeBall && b.below == nil && above(b) == nil
+              }) {
             balls[i].node.removeFromParent()
             balls.remove(at: i)
         }
@@ -2385,23 +2579,37 @@ final class SnowScene: SKScene {
             let b = balls[i]
             var gone = false
             if b.falling {
-                if b.decor != nil { b.decor?.removeFromParent(); b.decor = nil }
-                b.node.zPosition = 6.5
+                // A whole snowman that loses its footing falls in one piece instead of breaking apart
+                if !b.carried && isSnowman(b) { b.carried = true }
+                if !b.carried {
+                    if b.decor != nil { b.decor?.removeFromParent(); b.decor = nil }
+                    b.node.zPosition = 6.5
+                }
                 let prevBottom = b.y - b.r
                 b.vel.dy -= Cfg.gravity * dt
                 b.x += b.vel.dx * dt
                 b.y += b.vel.dy * dt
                 b.specks.zRotation -= b.vel.dx * dt / b.r
                 if b.vel.dy < 0, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r) {
-                    splat(b, on: p)                  // falling snowballs burst into a heap of snow
-                    gone = true
+                    if b.carried {
+                        land(b, on: p)               // a snowman lands on its feet
+                        b.carried = false
+                        for (k, x) in stack(from: b).enumerated() { x.node.zPosition = 6.5 + CGFloat(k) * 0.3 }
+                    } else {
+                        splat(b, on: p)              // falling snowballs burst into a heap of snow
+                        gone = true
+                    }
                 } else if b.y < -b.r * 2 || b.x < -100 || b.x > size.width + 100 {
                     gone = true
                 }
             } else if b.dragging {
                 // position is set by stepDrag
             } else if let under = b.below {
-                if under.falling || under.dragging {
+                if (under.falling || under.dragging) && base(of: b).carried {
+                    b.x = under.x                    // part of a snowman being carried: come along
+                    b.y = under.y + under.r + b.r * 0.82
+                    b.node.isHidden = under.node.isHidden
+                } else if under.falling || under.dragging {
                     b.drop(vel: CGVector(dx: under.vel.dx + rnd(-40, 40), dy: max(under.vel.dy, 0) + rnd(30, 80)))
                 } else {
                     b.x = under.x
@@ -2437,6 +2645,7 @@ final class SnowScene: SKScene {
             return top >= s && bottom < s
         }
         if let d = dockPile, crosses(d) { return d }
+        if let y = iglooPile, crosses(y) { return y }
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
         }
@@ -2467,7 +2676,7 @@ final class SnowScene: SKScene {
         }
     }
 
-    /// A falling ball comes to rest on a surface and can be rolled again from there (currently unused)
+    /// A falling ball comes to rest on a surface and can be rolled again from there (used for whole snowmen)
     func land(_ b: Snowball, on p: Pile) {
         b.falling = false
         b.vel = .zero
@@ -2549,6 +2758,7 @@ final class SnowScene: SKScene {
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
+        iglooPile?.redraw()
     }
 
     func updateDock() {
@@ -2580,6 +2790,13 @@ final class SnowScene: SKScene {
             if r == nil { print("❄︎ Dock " + status) }
             lastDockStatus = key
         }
+        // Reading the Dock sometimes fails for a moment (it's busy, or the Mac just woke up). Keep its snow,
+        // and any snowman standing on it, unless the Dock stays gone for a few seconds.
+        if r == nil && dockPile != nil && dockMisses < 6 {
+            dockMisses += 1
+            return
+        }
+        dockMisses = 0
         if let old = dockRect, let r = r,
            abs(old.minX - r.minX) < 0.5, abs(old.width - r.width) < 0.5, abs(old.maxY - r.maxY) < 0.5 {
             return
@@ -2661,6 +2878,14 @@ final class SnowScene: SKScene {
                         gone = true
                     }
                 }
+                // The igloo yard is in front of every window too
+                if !gone, let y = iglooPile, let c = y.col(at: p.x) {
+                    let s = y.surface(c)
+                    if prevY >= s && p.y < s {
+                        y.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.14)
+                        gone = true
+                    }
+                }
                 // Then check window tops, front to back
                 if !gone && !f.inFront { for item in order {
                     guard let pile = piles[item.id] else { continue }
@@ -2721,6 +2946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     var pauseItem: NSMenuItem!
     var lightsItem: NSMenuItem!
+    var iglooItem: NSMenuItem!
     var amountItems: [NSMenuItem] = []
     var userPaused = false          // paused from the menu (SpriteKit's own isPaused also changes on sleep, so we can't rely on it)
     var sessionActive = true        // false while the screen is locked or another user is logged in
@@ -2857,6 +3083,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lightsItem.state = UserDefaults.standard.bool(forKey: "fairyLights") ? .on : .off
         menu.addItem(lightsItem)
 
+        iglooItem = NSMenuItem(title: "Igloo", action: #selector(toggleIgloo), keyEquivalent: "i")
+        iglooItem.target = self
+        iglooItem.state = ((UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true) ? .on : .off
+        menu.addItem(iglooItem)
+
         let clear = NSMenuItem(title: "Clear Snow", action: #selector(clearSnow), keyEquivalent: "c")
         clear.target = self
         menu.addItem(clear)
@@ -2901,6 +3132,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🎳  Push it: roll one snowball into another
         🖐️  Carry it: hold the left mouse button on a snowball and drag
         ⛄  Build a snowman: stack three snowballs
+        🧤  Move a snowman: drag any part of it (hold ⌥ Option to take it apart)
+        🏠  Keep it safe: snowmen in front of the igloo stay put
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
 
@@ -2915,6 +3148,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let on = lightsItem.state != .on
         for s in scenes { s.setLights(on) }
         lightsItem.state = on ? .on : .off
+    }
+
+    @objc func toggleIgloo() {
+        let on = iglooItem.state != .on
+        for s in scenes { s.setIgloo(on) }
+        iglooItem.state = on ? .on : .off
     }
 
     @objc func screensChanged() {
