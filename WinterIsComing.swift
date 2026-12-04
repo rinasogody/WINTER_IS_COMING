@@ -30,6 +30,10 @@ enum Cfg {
     static let iglooWidth: CGFloat = 150     // width of the igloo
     static let iglooYard: CGFloat = 260      // width of the snowy yard in front of the igloo, where snowmen are safe
     static let iglooMargin: CGFloat = 24     // distance of the igloo from the right edge of the main screen
+    static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
+    static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
+    static let elfScale: CGFloat = 1.1       // size of the elf
+    static let elfSpeed: CGFloat = 40        // walking speed (px/s)
     static let lightSpacing: CGFloat = 24    // distance between fairy light bulbs
     static let lightSpan: CGFloat = 130      // distance between the points where the wire is "hooked"
     static let lightSag: CGFloat = 14        // how far the wire droops between hooks
@@ -1918,6 +1922,146 @@ struct Outfit {
 
 // MARK: - Scene
 
+// MARK: - Snow-shoveling elf
+
+/// A little elf who works all day to keep the snow off the window top under the menu bar clock.
+/// He walks to the deepest snow, scoops it up and tosses it over his shoulder, out of the way.
+@MainActor final class ShovelElf {
+    enum State { case walking, digging, resting }
+
+    let node = SKNode()
+    let body = SKNode()          // everything but the shovel and legs; bobs while walking
+    let shovel = SKNode()        // pivots at the elf's hands
+    let load: SKShapeNode        // snow sitting on the blade
+    let legL = SKNode(), legR = SKNode()
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var facing: CGFloat = 1
+    var state = State.resting
+    var phase: CGFloat = 0       // time spent in the current state
+    var carried: CGFloat = 0     // snow on the shovel
+    var standX: CGFloat = 0      // where he walks to before digging
+    var nextPuff: CGFloat = 1.5
+    var pileID: Int?
+
+    static let bladeTip = CGPoint(x: 12, y: -8)    // in shovel coordinates
+
+    init(parent: SKNode) {
+        load = SKShapeNode(ellipseIn: CGRect(x: 7.6, y: -8.6, width: 6.6, height: 4))   // set first: Swift needs every property before using self
+        let L = SnowmanLook.self
+        let green = L.rgb(0.13, 0.58, 0.30), red = L.rgb(0.85, 0.15, 0.2), skin = L.rgb(1.0, 0.84, 0.70)
+        let boot = L.rgb(0.35, 0.2, 0.1)
+        node.zPosition = 6.4
+        node.setScale(Cfg.elfScale)
+
+        // Legs in red and white striped stockings, with curly-toed boots
+        for (leg, lx) in [(legL, -2.2), (legR, 2.2)] as [(SKNode, CGFloat)] {
+            leg.position = CGPoint(x: lx, y: 5)
+            let shin = L.line(.zero, CGPoint(x: 0, y: -3.4))
+            L.stroke(leg, shin, L.white, 2.2).lineCap = .butt
+            L.stroke(leg, shin.copy(dashingWithPhase: 0, lengths: [0.8, 0.8]), red, 2.2).lineCap = .butt
+            L.oval(leg, CGRect(x: -1.8, y: -5.6, width: 5.2, height: 2.8), boot)
+            L.stroke(leg, L.arc(3.6, -3.6, 1.1, -.pi / 2, .pi * 0.6), boot, 0.9)
+            node.addChild(leg)
+        }
+
+        // Tunic, belt, collar
+        L.fill(body, L.poly([CGPoint(x: -5, y: 4), CGPoint(x: 5, y: 4), CGPoint(x: 3.3, y: 14), CGPoint(x: -3.3, y: 14)]), green)
+        var hem: [CGPoint] = []
+        for k in 0...8 { hem.append(CGPoint(x: -5 + 1.25 * CGFloat(k), y: k % 2 == 0 ? 4.2 : 5.6)) }
+        L.stroke(body, L.poly(hem, closed: false), L.gold, 0.7)
+        L.box(body, CGRect(x: -4.3, y: 7.4, width: 8.6, height: 1.9), L.rgb(0.12, 0.08, 0.05))
+        let buckle = L.box(body, CGRect(x: -1.1, y: 7.1, width: 2.2, height: 2.5), .clear)
+        buckle.strokeColor = L.gold
+        buckle.lineWidth = 0.7
+        L.oval(body, CGRect(x: -3.6, y: 12.8, width: 7.2, height: 2.4), L.white)
+
+        // Head, pointy ears, rosy face
+        for sx in [-1.0, 1.0] as [CGFloat] {
+            L.fill(body, L.poly([CGPoint(x: sx * 3.8, y: 19.4), CGPoint(x: sx * 8.2, y: 22), CGPoint(x: sx * 3.8, y: 17.4)]), skin)
+        }
+        L.dot(body, 0, 18.5, 4.6, skin)
+        L.dot(body, 0.8, 19.4, 0.65)
+        L.dot(body, 3.0, 19.4, 0.65)
+        L.dot(body, 2.3, 17.0, 1.1, L.rgb(1, 0.5, 0.55, 0.55))
+        L.dot(body, 3.8, 18.2, 1.0, L.rgb(1, 0.66, 0.6))
+        L.stroke(body, L.arc(1.8, 17.4, 1.5, .pi + 0.5, 2 * .pi - 0.3), L.rgb(0.45, 0.15, 0.1), 0.6)
+
+        // Floppy hat with fur trim and a swinging pompom
+        let hat = CGMutablePath()
+        hat.move(to: CGPoint(x: -5, y: 21))
+        hat.addQuadCurve(to: CGPoint(x: -9.5, y: 30), control: CGPoint(x: -2, y: 31))
+        hat.addQuadCurve(to: CGPoint(x: 5, y: 21), control: CGPoint(x: 0, y: 26))
+        hat.closeSubpath()
+        L.fill(body, hat, red)
+        L.box(body, CGRect(x: -5.6, y: 20.2, width: 11.2, height: 2.7), L.white, corner: 1.3)
+        let pom = SKNode()
+        pom.position = CGPoint(x: -9.5, y: 30)
+        L.dot(pom, 0, 0, 1.9, L.white)
+        body.addChild(pom)
+        L.swing(pom, 0.4, 0.5)
+        node.addChild(body)
+
+        // The shovel, held in two red mittens
+        shovel.position = CGPoint(x: 2.5, y: 10.5)
+        shovel.zPosition = 0.2
+        L.stroke(shovel, L.line(CGPoint(x: -7, y: 5), CGPoint(x: 9, y: -3.5)), L.wood, 1.5)
+        L.stroke(shovel, L.line(CGPoint(x: -8.6, y: 3.6), CGPoint(x: -6, y: 7)), L.wood, 1.3)   // grip
+        L.fill(shovel, L.poly([CGPoint(x: 8, y: -2), CGPoint(x: 14.5, y: -6), CGPoint(x: 13, y: -10), CGPoint(x: 6.5, y: -6)]),
+               L.rgb(0.72, 0.76, 0.82), outline: L.rgb(0.45, 0.48, 0.55), width: 0.6)
+        load.fillColor = L.white
+        load.strokeColor = .clear
+        load.alpha = 0
+        shovel.addChild(load)
+        L.dot(shovel, -3.5, 3.1, 1.5, red)
+        L.dot(shovel, 3.5, -0.5, 1.5, red)
+        node.addChild(shovel)
+
+        node.alpha = 0
+        parent.addChild(node)
+    }
+
+    func remove() { node.removeFromParent() }
+
+    /// Lay out the body for the current state and time
+    func pose() {
+        node.position = CGPoint(x: x, y: y)
+        node.xScale = facing * Cfg.elfScale
+        switch state {
+        case .walking:
+            let s = sin(phase * 14)
+            legL.zRotation = s * 0.5
+            legR.zRotation = -s * 0.5
+            body.position.y = abs(s) * 0.8
+            shovel.zRotation = 0.9                 // carried over the shoulder
+            body.zRotation = 0
+        case .digging:
+            legL.zRotation = 0
+            legR.zRotation = 0
+            let f = phase / ShovelElf.digTime
+            // push in, lift and swing back over the shoulder, then come back down
+            let a: CGFloat
+            if f < 0.3 { a = -0.3 * ease(f / 0.3) }
+            else if f < 0.65 { a = -0.3 + 2.5 * ease((f - 0.3) / 0.35) }
+            else { a = 2.2 * (1 - ease((f - 0.65) / 0.35)) }
+            shovel.zRotation = a
+            shovel.position.x = 2.5 + (f < 0.3 ? 2 * ease(f / 0.3) : 2 * (1 - min(1, (f - 0.3) / 0.2)))
+            body.zRotation = f < 0.3 ? -0.12 * ease(f / 0.3) : (f < 0.65 ? 0.08 : 0)   // leans into it
+            body.position.y = 0
+        case .resting:
+            legL.zRotation = 0
+            legR.zRotation = 0
+            shovel.zRotation = -0.6                // leaning on the shovel
+            shovel.position.x = 2.5
+            body.zRotation = 0.04 * sin(phase * 1.5)
+            body.position.y = 0.3 * sin(phase * 2.2)
+        }
+    }
+
+    static let digTime: CGFloat = 0.95
+    func ease(_ v: CGFloat) -> CGFloat { let c = max(0, min(1, v)); return c * c * (3 - 2 * c) }
+}
+
 final class SnowScene: SKScene {
     var flakes: [Flake] = []
     var pool: [Flake] = []
@@ -1953,6 +2097,8 @@ final class SnowScene: SKScene {
     var iglooNode: SKNode?
     var iglooOn = (UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true   // on by default
     var dockMisses = 0                           // reads of the Dock that failed in a row
+    var elf: ShovelElf?
+    var elfOn = (UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true   // on by default
     static let dockID = -2
     var origin = CGPoint.zero      // this screen's bottom-left in global Cocoa coords
     var primaryH: CGFloat = 0      // height of the primary screen (for flipping CG coords)
@@ -2282,6 +2428,7 @@ final class SnowScene: SKScene {
         updateMouseCapture()
         if let b = dragBall { stepDrag(b, dt) } else { updateRolling() }
         stepBalls(dt)
+        stepElf(dt)
         if lightsOn {
             if lights.values.contains(where: { $0.animating(t) }) { updateLights() }   // smooth swing, every frame
             for s in lights.values {
@@ -2328,6 +2475,147 @@ final class SnowScene: SKScene {
             s.remove()
             lights[id] = nil
         }
+    }
+
+    // MARK: Snow-shoveling elf
+
+    func setElf(_ on: Bool) {
+        elfOn = on
+        UserDefaults.standard.set(on, forKey: "elf")
+        if !on { elf?.remove(); elf = nil }
+    }
+
+    /// The window the elf works on: the front-most one whose top edge sits just under the menu bar,
+    /// below the clock (the right end of the menu bar)
+    func elfWorkplace() -> (id: Int, pile: Pile, lo: CGFloat, hi: CGFloat)? {
+        let menuBottom = screen.map { $0.visibleFrame.maxY - $0.frame.minY } ?? size.height - 24
+        let zoneLo = size.width - Cfg.elfZone, zoneHi = size.width - 4
+        for item in order {
+            let r = item.rect
+            guard r.maxX > zoneLo, r.minX < zoneHi, let p = piles[item.id] else { continue }
+            guard r.maxY >= menuBottom - Cfg.elfReach else { continue }
+            let lo = max(zoneLo, p.minX + 4), hi = min(zoneHi, p.minX + p.width - 4)
+            guard hi - lo > 30 else { continue }
+            if let c = p.col(at: (lo + hi) / 2), !p.occ[c] { return (item.id, p, lo, hi) }
+        }
+        return nil
+    }
+
+    func stepElf(_ dt: CGFloat) {
+        guard elfOn, tex != nil else { return }
+        guard let place = elfWorkplace() else {
+            if let e = elf { e.node.alpha = max(0, e.node.alpha - dt * 3) }   // no window up there: he steps away
+            return
+        }
+        let e: ShovelElf
+        if let existing = elf { e = existing } else { e = ShovelElf(parent: world); elf = e }
+        let p = place.pile
+        if e.pileID != place.id {                // a new window to work on: pop up in the middle of it
+            e.pileID = place.id
+            e.x = (place.lo + place.hi) / 2
+            e.y = p.topY
+            e.state = .resting
+            e.phase = 0
+            e.carried = 0
+            e.load.alpha = 0
+            e.node.alpha = 0
+        }
+        e.node.alpha = min(1, e.node.alpha + dt * 3)
+        e.phase += dt
+
+        // The deepest snow in his patch
+        var deepest: (x: CGFloat, h: CGFloat)? = nil
+        var x = place.lo
+        while x <= place.hi {
+            if let c = p.col(at: x), !p.occ[c], p.h[c] > (deepest?.h ?? 0) { deepest = (p.colX(c), p.h[c]) }
+            x += Cfg.colW
+        }
+
+        switch e.state {
+        case .resting:
+            // Wait for a bit of snow to build up, then get back to work
+            if let d = deepest, d.h > 2.2, e.phase > 0.6 {
+                e.standX = max(place.lo - 8, d.x - 11)
+                e.state = .walking
+                e.phase = 0
+            }
+            if e.phase > e.nextPuff {             // little puffs of breath in the cold, and a happy tune
+                e.nextPuff = e.phase + rnd(1.8, 3.5)
+                let mouth = CGPoint(x: e.x + e.facing * 5 * Cfg.elfScale, y: e.y + 17 * Cfg.elfScale)
+                let puff = SnowmanLook.dot(world, mouth.x, mouth.y, 1.4, SnowmanLook.rgb(1, 1, 1, 0.7))
+                puff.zPosition = 6.45
+                puff.run(.sequence([.group([.moveBy(x: e.facing * 6, y: 5, duration: 1.0), .scale(to: 2.5, duration: 1.0),
+                                            .fadeOut(withDuration: 1.0)]), .removeFromParent()]))
+                if Bool.random() {
+                    let note = SKLabelNode(text: Bool.random() ? "♪" : "♫")
+                    note.fontSize = 9
+                    note.fontColor = SnowmanLook.rgb(0.9, 0.95, 1.0)
+                    note.position = CGPoint(x: e.x, y: e.y + 34 * Cfg.elfScale)
+                    note.zPosition = 6.45
+                    world.addChild(note)
+                    note.run(.sequence([.group([.moveBy(x: rnd(-6, 6), y: 14, duration: 1.4), .fadeOut(withDuration: 1.4)]),
+                                        .removeFromParent()]))
+                }
+            }
+        case .walking:
+            let dx = e.standX - e.x
+            if abs(dx) < 0.8 {
+                e.x = e.standX
+                e.facing = 1                       // dig facing right, toss to the left, away from the clock
+                e.state = .digging
+                e.phase = 0
+            } else {
+                e.facing = dx > 0 ? 1 : -1
+                e.x += max(-abs(dx), min(abs(dx), Cfg.elfSpeed * dt * e.facing))
+            }
+        case .digging:
+            let f = e.phase / ShovelElf.digTime
+            let tipX = e.x + ShovelElf.bladeTip.x * Cfg.elfScale + 3
+            if f >= 0.3 && e.carried == 0 && e.load.alpha == 0 {
+                // Scoop: take snow from the columns in front of the blade
+                var taken: CGFloat = 0
+                var cx = tipX - 6
+                while cx <= tipX + 6 {
+                    if let c = p.col(at: cx), !p.occ[c] {
+                        let a = min(p.h[c], 2.6)
+                        p.h[c] -= a
+                        taken += a
+                    }
+                    cx += Cfg.colW
+                }
+                if taken > 0 { p.dirty = true }
+                e.carried = taken
+                e.load.alpha = taken > 0.5 ? 1 : 0
+            }
+            if f >= 0.6 && e.load.alpha > 0 {
+                // Toss it over the shoulder, well clear of the clock
+                let blade = world.convert(ShovelElf.bladeTip, from: e.shovel)
+                let n = max(1, min(8, Int(e.carried / 3)))
+                for _ in 0..<n {
+                    spawnClump(at: CGPoint(x: blade.x + rnd(-2, 2), y: blade.y + rnd(-2, 2)),
+                               vel: CGVector(dx: -rnd(170, 280), dy: rnd(140, 230)), sourceID: place.id)
+                }
+                e.load.alpha = 0
+                e.carried = 0
+            }
+            if f >= 1 {
+                e.carried = 0
+                e.load.alpha = 0
+                if let d = deepest, d.h > 0.6 {
+                    let next = max(place.lo - 8, d.x - 11)
+                    if abs(next - e.x) < 0.8 { e.phase = 0 } else { e.standX = next; e.state = .walking; e.phase = 0 }
+                } else {
+                    e.state = .resting               // all clear: lean on the shovel for a while
+                    e.phase = 0
+                }
+            }
+        }
+
+        // Stand on the snow (or the bare window top) under his feet
+        let ground = p.col(at: e.x).map { p.surface($0) } ?? p.topY
+        e.y += (ground - e.y) * min(1, dt * 12)
+        e.node.isHidden = p.col(at: e.x).map { p.occ[$0] } ?? false
+        e.pose()
     }
 
     // MARK: Igloo
@@ -3173,6 +3461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseItem: NSMenuItem!
     var lightsItem: NSMenuItem!
     var iglooItem: NSMenuItem!
+    var elfItem: NSMenuItem!
     var amountItems: [NSMenuItem] = []
     var userPaused = false          // paused from the menu (SpriteKit's own isPaused also changes on sleep, so we can't rely on it)
     var sessionActive = true        // false while the screen is locked or another user is logged in
@@ -3365,6 +3654,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         iglooItem.state = ((UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true) ? .on : .off
         menu.addItem(iglooItem)
 
+        elfItem = NSMenuItem(title: "Snow-Shoveling Elf", action: #selector(toggleElf), keyEquivalent: "e")
+        elfItem.target = self
+        elfItem.state = ((UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true) ? .on : .off
+        menu.addItem(elfItem)
+
         frostItem = NSMenuItem(title: "Frost When Away 🧊", action: #selector(toggleFrost), keyEquivalent: "")
         frostItem.target = self
         frostItem.state = frostOn ? .on : .off
@@ -3420,6 +3714,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ⛄  Build a snowman: stack three snowballs
         🧤  Move a snowman: drag any part of it (hold ⌥ Option to take it apart)
         🏠  Keep it safe: snowmen in front of the igloo stay put
+        🧝  Meet the elf: he keeps the snow away from the clock
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
@@ -3435,6 +3730,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let on = lightsItem.state != .on
         for s in scenes { s.setLights(on) }
         lightsItem.state = on ? .on : .off
+    }
+
+    @objc func toggleElf() {
+        let on = elfItem.state != .on
+        for s in scenes { s.setElf(on) }
+        elfItem.state = on ? .on : .off
     }
 
     @objc func toggleIgloo() {
