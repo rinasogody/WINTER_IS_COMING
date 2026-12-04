@@ -2140,16 +2140,29 @@ final class SnowScene: SKScene {
         buildIgloo()
     }
 
-    /// The igloo sits at the bottom right of the main screen. Its snowy yard never moves or melts,
-    /// so snowmen standing there stay put, whatever happens to your windows and the Dock.
+    /// The igloo stands on top of the Dock, at its right end (or at the bottom right of the main screen
+    /// when the Dock is hidden). Its snowy yard never melts, so snowmen standing there stay put.
+    /// When the Dock changes size, the igloo moves with it and takes its snowmen along.
     func buildIgloo() {
         let residents = balls.filter { $0.pile != nil && $0.pile === iglooPile }
+        let oldYardX = iglooPile?.minX
+        let oldSnow = iglooPile?.h ?? []
         iglooNode?.removeFromParent()
         iglooNode = nil
         iglooPile?.remove()
         iglooPile = nil
-        let W = Cfg.iglooWidth, yardW = Cfg.iglooYard
-        guard iglooOn, isPrimaryScreen, tex != nil, size.width > W + yardW + Cfg.iglooMargin + 100 else {
+        let W = Cfg.iglooWidth
+        var yardW = Cfg.iglooYard
+        var floor: CGFloat = 0                         // what the igloo stands on
+        var right = size.width - Cfg.iglooMargin       // right edge of the igloo
+        var onDock = false
+        if let d = dockRect, d.width > W + 140 {
+            onDock = true
+            floor = d.maxY + Cfg.dockTopOffset
+            right = d.maxX - 6
+            yardW = min(Cfg.iglooYard, d.width - W - 20)
+        }
+        guard iglooOn, isPrimaryScreen, tex != nil, right - W - yardW > 0 else {
             for b in residents { b.drop(vel: .zero) }
             return
         }
@@ -2158,11 +2171,11 @@ final class SnowScene: SKScene {
         let iceFill = L.rgb(0.93, 0.96, 1.0)
         let iceLine = L.rgb(0.70, 0.80, 0.93)
         let warm = L.rgb(1.0, 0.68, 0.28)
-        let iglooX = size.width - Cfg.iglooMargin - W        // left edge of the dome
-        let base: CGFloat = 6
+        let iglooX = right - W                               // left edge of the dome
+        let base: CGFloat = onDock ? floor : 6
         let cx = iglooX + W / 2, rx = W / 2, ry: CGFloat = W * 0.62
         let yardX = iglooX - yardW + 6
-        let yardTop: CGFloat = 16
+        let yardTop: CGFloat = onDock ? floor : 16
 
         /// Upper half of an ellipse, as a closed shape
         func dome(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGPath {
@@ -2177,11 +2190,14 @@ final class SnowScene: SKScene {
             return d >= 1 ? 0 : a * (1 - d * d).squareRoot()
         }
 
-        // Snow bank under the yard
-        let bank = L.box(node, CGRect(x: yardX - 8, y: -12, width: yardW + 20 + W, height: yardTop + 12), L.rgb(0.98, 0.99, 1.0), corner: 14)
-        bank.strokeColor = iceLine
-        bank.lineWidth = 1.5
-        bank.zPosition = 4.6
+        // Snow bank under the yard (on the Dock, the Dock itself is the floor)
+        if !onDock {
+            let bank = L.box(node, CGRect(x: yardX - 8, y: -12, width: yardW + 20 + W, height: yardTop + 12),
+                             L.rgb(0.98, 0.99, 1.0), corner: 14)
+            bank.strokeColor = iceLine
+            bank.lineWidth = 1.5
+            bank.zPosition = 4.6
+        }
 
         // Warm light spilling out of the doorway onto the snow
         let spill = L.oval(node, CGRect(x: iglooX - 95, y: yardTop - 6, width: 110, height: 16), L.rgb(1.0, 0.7, 0.3, 0.28))
@@ -2281,8 +2297,13 @@ final class SnowScene: SKScene {
         iglooNode = node
 
         let yard = Pile(minX: yardX, topY: yardTop, width: yardW, maxH: 12, parent: world)
+        if oldSnow.count == yard.count {      // same size as before: keep the snow that had piled up
+            yard.h = zip(oldSnow, yard.caps).map { min($0, $1) }
+            yard.dirty = true
+        }
         iglooPile = yard
         for b in residents {
+            if let old = oldYardX { b.x += yard.minX - old }   // the igloo moved: its snowmen move with it
             b.pile = yard
             land(b, on: yard)
         }
@@ -2465,8 +2486,8 @@ final class SnowScene: SKScene {
             guard let p = b.pile, abs(m.x - b.x) < b.r + 8 else { continue }
             if m.y >= p.topY - 6 && m.y <= p.topY + 2 * b.r + 8 { return p }
         }
-        if let d = dockPile, mouseOver(d, m) { return d }
         if let y = iglooPile, mouseOver(y, m) { return y }
+        if let d = dockPile, mouseOver(d, m) { return d }
         if let dr = dockRect, dr.contains(m) { return nil }
         for item in order {
             if let p = piles[item.id], mouseOver(p, m) { return p }
@@ -2644,8 +2665,8 @@ final class SnowScene: SKScene {
             let s = p.surface(c)
             return top >= s && bottom < s
         }
-        if let d = dockPile, crosses(d) { return d }
         if let y = iglooPile, crosses(y) { return y }
+        if let d = dockPile, crosses(d) { return d }
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
         }
@@ -2812,6 +2833,7 @@ final class SnowScene: SKScene {
             dockPile = Pile(minX: r.minX, topY: r.maxY + Cfg.dockTopOffset, width: r.width,
                             maxH: Cfg.dockPileMax, parent: world)
         }
+        buildIgloo()                         // the igloo stands on the Dock, so it follows it
     }
 
     // Parts of a window top hidden behind a front window get no snow and aren't drawn
@@ -2869,20 +2891,20 @@ final class SnowScene: SKScene {
 
             var gone = false
             if p.y < prevY {
-                // The Dock is always in front of every window, so check it first
-                if let d = dockPile, let c = d.col(at: p.x),
-                   !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
-                    let s = d.surface(c)
-                    if prevY >= s && p.y < s {
-                        d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16) * Cfg.dockGain)
-                        gone = true
-                    }
-                }
-                // The igloo yard is in front of every window too
+                // The igloo yard sits on the Dock, in front of everything: check it first
                 if !gone, let y = iglooPile, let c = y.col(at: p.x) {
                     let s = y.surface(c)
                     if prevY >= s && p.y < s {
                         y.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.14)
+                        gone = true
+                    }
+                }
+                // The Dock is always in front of every window
+                if !gone, let d = dockPile, let c = d.col(at: p.x),
+                   !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
+                    let s = d.surface(c)
+                    if prevY >= s && p.y < s {
+                        d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16) * Cfg.dockGain)
                         gone = true
                     }
                 }
