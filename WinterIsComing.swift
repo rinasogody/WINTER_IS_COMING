@@ -44,12 +44,13 @@ enum Cfg {
     static let bulbLength: CGFloat = 9       // length of a glass bulb
     static let capHeight: CGFloat = 3        // height of the green socket that clips the bulb onto the wire
     static let dockGain: CGFloat = 3.0       // snow landing on the Dock counts this many times more, so it builds up
-    static let frostIdleDelay: Double = 60   // seconds without mouse/keyboard before frost starts creeping in
+    static let frostIdleDelay: Double = 120  // seconds without mouse/keyboard before frost starts creeping in
+    static let frostMeltTime: CGFloat = 120  // seconds of use to melt full frost (a thin rim is gone in seconds)
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
-    static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
+    static let splatMaxHeight: CGFloat = 0.7 // …and a max-size one covers this share of the screen's height
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
 }
 
@@ -2388,9 +2389,11 @@ final class SnowScene: SKScene {
         n.isHidden = frost.allSatisfy { $0 < 0.002 }
     }
 
+    /// Grow (positive) or melt (negative) the frost in every direction
     func addFrost(_ amount: CGFloat) {
-        guard amount > 0 else { return }
-        for i in 0..<8 { frost[i] = min(1, frost[i] + amount) }
+        let f = frost.map { max(0, min(1, $0 + amount)) }
+        guard f != frost else { return }
+        frost = f
         pushFrost()
     }
 
@@ -3517,13 +3520,17 @@ final class SnowScene: SKScene {
     /// How many times its own size a snowball of radius r splats: bigger balls splat disproportionately bigger
     func splatScale(_ r: CGFloat) -> CGFloat {
         let t = max(0, min(1, (r - 8) / max(1, Cfg.ballMaxRadius - 8)))
-        return Cfg.splatScaleSmall + (Cfg.splatScaleBig - Cfg.splatScaleSmall) * t
+        let big = size.height * Cfg.splatMaxHeight / 3.4 / r   // the splat's lumpy body is about 3.4× its core radius tall
+        return Cfg.splatScaleSmall + max(0, big - Cfg.splatScaleSmall) * t * t
     }
 
     /// A friend's snowball flies at the screen and splats on the glass
     func catchSnowball(r: CGFloat, from: String) {
         guard let bt = ballTex else { return }
-        let p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
+        var p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
+        let edge = r * splatScale(r) * 1.7                     // keep a huge splat on the screen
+        p.x = min(max(p.x, edge), max(edge, size.width - edge))
+        p.y = min(max(p.y, edge), max(edge, size.height - edge))
         let incoming = SKSpriteNode(texture: bt)
         incoming.size = CGSize(width: r * 2, height: r * 2)
         incoming.position = p
@@ -3575,7 +3582,6 @@ final class SnowScene: SKScene {
             .customAction(withDuration: dur) { n, el in
                 let t = el / CGFloat(dur)
                 n.position.y = startY - dist * t * t
-                n.yScale = 1 + 0.25 * t
             },
             .removeFromParent(),
         ])) { [weak self] in self?.landCaughtBall(x: p.x, r: r) }
@@ -4513,11 +4519,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Frost
 
-    /// While nobody touches the mouse or keyboard, frost slowly creeps in from the edges
+    /// While nobody touches the mouse or keyboard, frost slowly creeps in from the edges; while you use the Mac it melts
     func frostTick(_ dt: Double) {
         guard frostOn, !userPaused, awaySince == nil else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        if idle > Cfg.frostIdleDelay { for s in scenes { s.addFrost(CGFloat(dt) / Cfg.frostFullTime) } }
+        let amount = idle > Cfg.frostIdleDelay ? CGFloat(dt) / Cfg.frostFullTime : -CGFloat(dt) / Cfg.frostMeltTime
+        for s in scenes { s.addFrost(amount) }
     }
 
     /// Back after being locked or asleep: the frost grew the whole time you were gone
@@ -4525,8 +4532,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let a = awaySince else { return }
         awaySince = nil
         guard frostOn else { return }
-        let amount = CGFloat(Date().timeIntervalSince(a)) / Cfg.frostFullTime
-        for s in scenes { s.addFrost(amount) }
+        // Like the idle frost: the first couple of minutes away don't count, so a quick display nap adds nothing
+        let away = Date().timeIntervalSince(a) - Cfg.frostIdleDelay
+        guard away > 0 else { return }
+        for s in scenes { s.addFrost(CGFloat(away) / Cfg.frostFullTime) }
     }
 
     @objc func screenLocked() {
@@ -4759,7 +4768,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🧝  Meet the elf: he keeps the snow away from the clock. Poke him, or bury him in snow!
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
-        🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
+        🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it, or just keep working and it melts
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
