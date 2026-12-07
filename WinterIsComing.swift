@@ -21,6 +21,8 @@ enum Cfg {
     static let maxClumps = 900               // max number of falling snow clumps at once
     static let dockPileMax: CGFloat = 18     // max snow height on the Dock
     static let dockPad: CGFloat = 4          // extra width of the Dock pile on each side of the icon area
+    static let dockSnowInset: CGFloat = 18   // snow on the Dock stops this far in from its ends (they're rounded)
+    static let meltRate: CGFloat = 0.03      // snow melts this many px per second, plus a little more where it's deep
     static let dockTopOffset: CGFloat = -1   // lower it if the snow floats above the Dock, raise it if it sinks in
     static let fallSpeed: CGFloat = 1.5      // falling speed multiplier (1 = original, bigger = faster)
     static let flakesInFront = true          // some of the smallest flakes fall in front of windows, so they can reach the Dock
@@ -3595,10 +3597,33 @@ final class SnowScene: SKScene {
 
         computeOcclusion()
         clearBehindDock()
+        meltAcc += dt
+        if meltAcc >= 0.5 {                  // melting is slow, so twice a second is plenty
+            meltSnow(meltAcc)
+            meltAcc = 0
+        }
         updateLights()
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
+    }
+
+    var meltAcc: CGFloat = 0
+
+    /// Snow slowly melts everywhere (a little faster where it's deep), so it never builds up forever.
+    /// Snowballs and snowmen don't melt.
+    func meltSnow(_ dt: CGFloat) {
+        var all = Array(piles.values)
+        if let d = dockPile { all.append(d) }
+        if let g = ground { all.append(g) }
+        for p in all {
+            var changed = false
+            for c in 0..<p.count where p.h[c] > 0 {
+                p.h[c] = max(0, p.h[c] - dt * (Cfg.meltRate + p.h[c] * 0.003))
+                changed = true
+            }
+            if changed { p.dirty = true }
+        }
     }
 
     /// Is this x on the ground hidden behind the Dock?
@@ -3665,7 +3690,9 @@ final class SnowScene: SKScene {
         }
         dockRect = r
         if let r = r {
-            dockPile = Pile(minX: r.minX, topY: r.maxY + Cfg.dockTopOffset, width: r.width,
+            // Keep the snow off the Dock's rounded ends, so it never hangs out past the edge
+            let inset = min(Cfg.dockSnowInset, r.width / 4)
+            dockPile = Pile(minX: r.minX + inset, topY: r.maxY + Cfg.dockTopOffset, width: r.width - 2 * inset,
                             maxH: Cfg.dockPileMax, parent: world)
         }
     }
