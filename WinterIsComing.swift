@@ -176,6 +176,72 @@ let layers: [Layer] = [
     return SKTexture(image: img)
 }
 
+// A snowball splatted on the glass: packed, lumpy snow with grainy specks and crumbs sprayed outwards.
+// R is the core radius in points; the image is 4.8R wide so the outer crumbs fit.
+@MainActor func makeSplatTexture(_ R: CGFloat) -> SKTexture {
+    let S = (R * 4.8).rounded(.up)
+    let img = NSImage(size: NSSize(width: S, height: S), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                  CGColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+                  CGColor(red: 0.95, green: 0.97, blue: 1.00, alpha: 1),
+                  CGColor(red: 0.84, green: 0.89, blue: 0.97, alpha: 1),
+              ] as CFArray, locations: [0, 0.6, 1]) else { return false }
+        let c = CGPoint(x: S / 2, y: S / 2)
+        var clumps: [(CGPoint, CGFloat)] = []
+        for _ in 0..<150 {                                   // the packed mass, densest in the middle
+            let a = rnd(0, 2 * .pi), d = R * 1.45 * pow(rnd(0, 1), 0.75)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.14, 0.34) * (1 - 0.45 * d / (R * 1.45))))
+        }
+        for _ in 0..<8 {                                     // sprays of crumbs, smaller the farther they flew
+            let a = rnd(0, 2 * .pi)
+            for _ in 0..<Int.random(in: 3...7) {
+                let d = R * rnd(1.4, 2.3), aa = a + rnd(-0.12, 0.12)
+                clumps.append((CGPoint(x: c.x + cos(aa) * d, y: c.y + sin(aa) * d), R * rnd(0.025, 0.09) * (2.6 - d / R)))
+            }
+        }
+        for _ in 0..<40 {                                    // loose crumbs all around
+            let a = rnd(0, 2 * .pi), d = R * rnd(1.3, 2.25)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.02, 0.06)))
+        }
+        // Edge grit: lots of tiny lumps around the rim so the outline is crumbly, not smooth
+        for _ in 0..<160 {
+            let a = rnd(0, 2 * .pi), d = R * rnd(1.15, 1.6)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.02, 0.07)))
+        }
+        func silhouette(_ dx: CGFloat, _ dy: CGFloat) {
+            for (q, rr) in clumps { ctx.addEllipse(in: CGRect(x: q.x - rr + dx, y: q.y - rr + dy, width: rr * 2, height: rr * 2)) }
+        }
+        // One solid mass: a soft blue shadow just below-right, then the snow itself lit from the top-left
+        ctx.setFillColor(CGColor(red: 0.55, green: 0.63, blue: 0.78, alpha: 0.35))
+        silhouette(R * 0.015, -R * 0.025); ctx.fillPath()
+        ctx.saveGState()
+        silhouette(0, 0); ctx.clip()
+        ctx.drawRadialGradient(grad, startCenter: CGPoint(x: c.x - R * 0.5, y: c.y + R * 0.55), startRadius: 0,
+                               endCenter: c, endRadius: R * 1.7, options: [.drawsAfterEndLocation])
+        // Packed-snow texture: faint dimples, blue grain and sparkly highlights, all inside the mass
+        let soft = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+            CGColor(red: 0.62, green: 0.70, blue: 0.86, alpha: 0.22), CGColor(red: 0.62, green: 0.70, blue: 0.86, alpha: 0),
+        ] as CFArray, locations: [0, 1])!
+        for _ in 0..<90 {
+            let a = rnd(0, 2 * .pi), d = R * 1.3 * pow(rnd(0, 1), 0.6), rr = R * rnd(0.06, 0.2)
+            let q = CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+            ctx.drawRadialGradient(soft, startCenter: q, startRadius: 0, endCenter: q, endRadius: rr, options: [])
+        }
+        for _ in 0..<Int(R * R / 12 + 80) {
+            let a = rnd(0, 2 * .pi), d = R * 1.6 * rnd(0, 1).squareRoot(), g = rnd(0.4, 1.4)
+            let q = CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+            let bright = Bool.random()
+            ctx.setFillColor(bright ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.9)
+                                    : CGColor(red: 0.58, green: 0.67, blue: 0.84, alpha: rnd(0.25, 0.55)))
+            ctx.fillEllipse(in: CGRect(x: q.x - g, y: q.y - g, width: g * 2, height: g * 2))
+        }
+        ctx.restoreGState()
+        return true
+    }
+    return SKTexture(image: img)
+}
+
 // Little grey-blue specks on top of the body; this layer rotates so you can see the ball roll
 @MainActor func makeSpeckTexture() -> SKTexture {
     let s: CGFloat = 128
@@ -3545,29 +3611,11 @@ final class SnowScene: SKScene {
     func splatOnGlass(at p: CGPoint, r: CGFloat, from: String) {
         let k = splatScale(r)
         if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.volume = Float(min(1, 0.45 + k * 0.18)); snd.play() }
-        let blob = SKNode()
+        let R = r * k
+        let blob = SKSpriteNode(texture: makeSplatTexture(R))
+        blob.size = CGSize(width: R * 4.8, height: R * 4.8)
         blob.position = p
         blob.zPosition = 49
-        let R = r * k
-        func puff(_ x: CGFloat, _ y: CGFloat, _ rr: CGFloat) {
-            let c = SKShapeNode(circleOfRadius: max(1, rr))
-            c.fillColor = NSColor(calibratedWhite: 0.98, alpha: 0.96)
-            c.strokeColor = NSColor(calibratedRed: 0.80, green: 0.88, blue: 0.97, alpha: 0.6)
-            c.lineWidth = 1
-            c.position = CGPoint(x: x, y: y)
-            blob.addChild(c)
-        }
-        puff(0, 0, R)
-        let lumps = 9 + Int(k * 3)
-        for j in 0..<lumps {                               // lumpy edge
-            let a = CGFloat(j) / CGFloat(lumps) * 2 * .pi + rnd(-0.3, 0.3), d = R * rnd(0.8, 1.3)
-            puff(cos(a) * d, sin(a) * d, R * rnd(0.18, 0.42))
-        }
-        for _ in 0..<(4 + Int(k * 3)) {                    // little flecks around it
-            let a = rnd(0, 2 * .pi), d = R * rnd(1.5, 2.3)
-            puff(cos(a) * d, sin(a) * d, R * rnd(0.06, 0.14))
-        }
-        for _ in 0..<(1 + Int(k)) { puff(rnd(-R * 0.6, R * 0.6), -R * rnd(1.0, 1.5), R * rnd(0.12, 0.22)) }   // drips
         blob.setScale(0.6)
         addChild(blob)
         blob.run(.scale(to: 1, duration: 0.08))
@@ -3579,9 +3627,14 @@ final class SnowScene: SKScene {
         let dur = max(0.6, Double(dist / 140))
         blob.run(.sequence([
             .wait(forDuration: 1.4),
-            .customAction(withDuration: dur) { n, el in
+            .customAction(withDuration: dur) { [weak self] n, el in
                 let t = el / CGFloat(dur)
                 n.position.y = startY - dist * t * t
+                n.setScale(1 - 0.35 * t)                       // it loses snow as it slides
+                if Int.random(in: 0..<3) == 0 {                // and clumps break off the bottom
+                    self?.spawnClump(at: CGPoint(x: n.position.x + R * rnd(-0.8, 0.8), y: n.position.y - R * rnd(0.5, 0.9) * n.xScale),
+                                     vel: CGVector(dx: rnd(-50, 50), dy: rnd(-80, 30)), sourceID: -3)
+                }
             },
             .removeFromParent(),
         ])) { [weak self] in self?.landCaughtBall(x: p.x, r: r) }
