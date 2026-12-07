@@ -3133,14 +3133,9 @@ final class SnowScene: SKScene {
     @MainActor static var usedNames: Set<String> = []
 
     static let names = [
-        "Flurry", "Pebble", "Nimbus", "Biscuit", "Sleet", "Juniper", "Marshmallow", "Tundra", "Clover", "Mochi",
-        "Pippin", "Waffles", "Crumble", "Twinkle", "Snowdrop", "Puddle", "Noodle", "Bramble", "Cocoa", "Gumdrop",
-        "Icicle", "Hazel", "Sprout", "Button", "Pickle", "Maple", "Dumpling", "Popcorn", "Sherbet", "Blizzard",
-        "Glacier", "Barnaby", "Winifred", "Mabel", "Otis", "Rupert", "Agnes", "Gus", "Doris", "Nigel",
-        "Bartholomew", "Penelope", "Ferdinand", "Clementine", "Archibald", "Tilly", "Wendell", "Hortense",
-        "Percival", "Eugene", "Beatrix", "Cuthbert", "Ludwig", "Gertrude", "Mortimer", "Sir Chillington",
-        "Lady Frostina", "Professor Slush", "Captain Flake", "Duchess Powder", "Baron von Brrr", "Little Lumpy",
-        "Big Steve", "Snowbert", "Coldilocks", "Frostopher", "Chilly Willy", "Arctic Annie", "Yeti Betty", "Crispin",
+        "Agon", "Aldi", "Andi", "Arbena", "Arbenita", "Artira", "Bashkim", "Blina", "Diellëza", "Donjet", "Egzona",
+        "Erola", "Fëllënza", "Lidra", "Lorik", "Olsa", "Qëndresa", "Rina", "Rron", "Synim", "Tomor", "Tron",
+        "Vineta", "Ylber", "Ymer",
     ]
 
     /// A name no other snowman has yet (when they're all taken: "Pebble the 2nd", and so on)
