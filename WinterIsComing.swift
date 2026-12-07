@@ -3144,7 +3144,7 @@ final class SnowScene: SKScene {
             for (i, x) in built.enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
         }
         built[0].drop(vel: vel)
-        built[0].carried = built.count > 1             // a snowman falls in one piece
+        built[0].carried = true    // lands in one piece instead of bursting on the first window top it meets
         trimBalls()
     }
 
@@ -3529,6 +3529,7 @@ final class SnowScene: SKScene {
                 } else if !CGRect(origin: .zero, size: size).contains(CGPoint(x: b.x, y: b.y)),
                           let to = otherScene?(CGPoint(x: b.x + origin.x, y: b.y + origin.y)) {
                     // Fell or flew off this screen onto another one: it carries on there
+                    print("❄︎ snowball flew over to the other screen")
                     let st = b.carried ? stack(from: b) : [b]
                     to.flyIn(at: CGPoint(x: b.x + origin.x - to.origin.x, y: b.y + origin.y - to.origin.y),
                              vel: b.vel, radii: st.map { $0.r }, look: b.carried ? st.last?.look : nil)
