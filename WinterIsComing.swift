@@ -2985,7 +2985,10 @@ final class SnowScene: SKScene {
         dragTarget = event.location(in: self)
     }
 
-    override func mouseUp(with event: NSEvent) {
+    override func mouseUp(with event: NSEvent) { releaseDrag() }
+
+    /// Let go of whatever is being dragged
+    func releaseDrag() {
         guard let b = dragBall else { return }
         dragBall = nil
         b.dragging = false
@@ -3021,6 +3024,21 @@ final class SnowScene: SKScene {
     }
 
     func stepDrag(_ b: Snowball, _ dt: CGFloat) {
+        // The button went up somewhere we didn't hear about (e.g. after the ball moved to another screen)
+        if NSEvent.pressedMouseButtons & 1 == 0 { releaseDrag(); return }
+        dragTarget = mouse()                 // follow the mouse, even past the edge of this screen
+        // Dragged onto another screen: the ball (or whole snowman) moves over to that screen's snow
+        let g = NSEvent.mouseLocation
+        if let sc = screen, !sc.frame.contains(g), let pass = passDrag {
+            let st = b.carried ? stack(from: b) : [b]
+            let look = b.carried ? st.last?.look : nil
+            if pass(g, st.map { $0.r }, look, dragOffset, dragVel) {
+                dragBall = nil
+                for x in st { x.node.removeFromParent() }
+                balls.removeAll { x in st.contains { $0 === x } }
+                return
+            }
+        }
         let target = CGPoint(x: dragTarget.x + dragOffset.x, y: dragTarget.y + dragOffset.y)
         if dt > 0 {
             let v = CGVector(dx: (target.x - b.x) / dt, dy: (target.y - b.y) / dt)
@@ -3087,6 +3105,45 @@ final class SnowScene: SKScene {
 
     /// Set by the app: sends a snowball of this radius to the picked friend; false if nobody is picked
     var onThrow: ((CGFloat) -> Bool)?
+    /// Moves a dragged ball or snowman to the screen under this global point: ball sizes (bottom to top),
+    /// snowman look, grab offset, velocity. Returns false if no other screen is there.
+    var passDrag: ((CGPoint, [CGFloat], (face: Int, outfit: Int)?, CGPoint, CGVector) -> Bool)?
+
+    /// A ball or snowman dragged in from another screen: it carries on being dragged here
+    func adoptDrag(radii: [CGFloat], look: (face: Int, outfit: Int)?, offset: CGPoint, vel: CGVector) {
+        guard let bt = ballTex, let st = speckTex, !radii.isEmpty, dragBall == nil else { return }
+        let m = mouse()
+        var built: [Snowball] = []
+        for (i, rr) in radii.enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            b.dragging = i == 0
+            if let below = built.last {
+                b.below = below
+                b.x = below.x
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.x = m.x + offset.x
+                b.y = m.y + offset.y
+            }
+            b.node.zPosition = 8 + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        if let l = look, built.count >= 3 {
+            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
+            for (i, x) in built.enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
+        }
+        built[0].carried = built.count > 1
+        dragBall = built[0]
+        activeBall = nil
+        dragOffset = offset
+        dragTarget = m
+        dragVel = vel
+        updateMouseCapture()
+    }
     /// Same for a whole snowman (its face and outfit)
     var onThrowSnowman: ((SnowmanInfo) -> Bool)?
 
@@ -4045,6 +4102,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.screen = screen
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
+            scene.passDrag = { [weak self, weak scene] g, radii, look, offset, vel in
+                guard let self, let to = self.scenes.first(where: { $0 !== scene && ($0.screen?.frame.contains(g) ?? false) })
+                else { return false }
+                to.adoptDrag(radii: radii, look: look, offset: offset, vel: vel)
+                return true
+            }
             scene.isPaused = userPaused
             view.presentScene(scene)
             window.contentView = view
