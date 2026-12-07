@@ -3112,6 +3112,42 @@ final class SnowScene: SKScene {
     /// This screen's area in global coordinates (kept by the scene itself: macOS can swap the NSScreen objects)
     var frameInScreens: CGRect { CGRect(origin: origin, size: size) }
 
+    /// The other screen at a global point, if any (set up by the app delegate)
+    var otherScene: ((CGPoint) -> SnowScene?)?
+
+    /// Is there another screen right below this x? Then there's no ground there: things fall through.
+    func isOpenBelow(_ x: CGFloat) -> Bool { otherScene?(CGPoint(x: x + origin.x, y: origin.y - 1)) != nil }
+
+    /// A snowball or snowman flying in from another screen (position in this screen's coordinates)
+    func flyIn(at p: CGPoint, vel: CGVector, radii: [CGFloat], look: (face: Int, outfit: Int)?) {
+        guard let bt = ballTex, let st = speckTex, !radii.isEmpty else { return }
+        var built: [Snowball] = []
+        for (i, rr) in radii.enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            if let below = built.last {
+                b.below = below
+                b.x = below.x
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.x = p.x
+                b.y = p.y
+            }
+            b.node.zPosition = (radii.count > 1 ? 8 : 6.5) + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        if let l = look, built.count >= 3 {
+            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
+            for (i, x) in built.enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
+        }
+        built[0].drop(vel: vel)
+        built[0].carried = built.count > 1             // a snowman falls in one piece
+        trimBalls()
+    }
+
     /// A ball or snowman dragged in from another screen: it carries on being dragged here
     func adoptDrag(radii: [CGFloat], look: (face: Int, outfit: Int)?, offset: CGPoint, vel: CGVector) {
         guard let bt = ballTex, let st = speckTex, !radii.isEmpty, dragBall == nil else { return }
@@ -3490,6 +3526,14 @@ final class SnowScene: SKScene {
                         splat(b, on: p)              // falling snowballs burst into a heap of snow
                         gone = true
                     }
+                } else if !CGRect(origin: .zero, size: size).contains(CGPoint(x: b.x, y: b.y)),
+                          let to = otherScene?(CGPoint(x: b.x + origin.x, y: b.y + origin.y)) {
+                    // Fell or flew off this screen onto another one: it carries on there
+                    let st = b.carried ? stack(from: b) : [b]
+                    to.flyIn(at: CGPoint(x: b.x + origin.x - to.origin.x, y: b.y + origin.y - to.origin.y),
+                             vel: b.vel, radii: st.map { $0.r }, look: b.carried ? st.last?.look : nil)
+                    for x in st.dropFirst() { x.node.removeFromParent(); balls.removeAll { $0 === x } }
+                    gone = true
                 } else if b.y < -b.r * 2 || b.x < -100 || b.x > size.width + 100 {
                     gone = true
                 }
@@ -3507,6 +3551,8 @@ final class SnowScene: SKScene {
                     b.y = under.y + under.r + b.r * 0.82   // sits slightly sunk into the ball below
                     b.node.isHidden = under.node.isHidden
                 }
+            } else if let p = b.pile, p === ground, isOpenBelow(b.x) {
+                b.drop(vel: .zero)                 // no ground here (another screen is below): fall through
             } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
                 land(b, on: d)                     // a ball behind the Dock hops up onto it, where you can reach it
             } else if let p = b.pile {
@@ -3521,11 +3567,11 @@ final class SnowScene: SKScene {
             }
             if gone {
                 b.node.removeFromParent()
-                balls.remove(at: i)
+                if let k = balls.firstIndex(where: { $0 === b }) { balls.remove(at: k) }
             } else {
                 b.layout()
             }
-            i -= 1
+            i = min(i, balls.count) - 1
         }
     }
 
@@ -3544,7 +3590,7 @@ final class SnowScene: SKScene {
         // Anything that would land on the ground behind the Dock lands on top of the Dock instead
         if let d = dockPile, behindDock(x), let c = d.col(at: x), bottom < d.surface(c) { return d }
         // The ground catches everything that reaches the bottom, even where a window covers it
-        if let g = ground, let c = g.col(at: x), bottom < g.surface(c) { return g }
+        if let g = ground, !isOpenBelow(x), let c = g.col(at: x), bottom < g.surface(c) { return g }
         return nil
     }
 
@@ -3777,7 +3823,7 @@ final class SnowScene: SKScene {
         if let g = ground {
             for c in 0..<g.count {
                 let pt = CGPoint(x: g.colX(c), y: 1)
-                var o = false
+                var o = isOpenBelow(pt.x)              // another screen below: no ground here
                 for item in order where item.rect.contains(pt) { o = true; break }
                 if o != g.occ[c] {
                     g.occ[c] = o
@@ -4105,6 +4151,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.screen = screen
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
+            scene.otherScene = { [weak self, weak scene] g in
+                self?.scenes.first { $0 !== scene && $0.frameInScreens.contains(g) }
+            }
             scene.passDrag = { [weak self, weak scene] g, radii, look, offset, vel in
                 guard let self, let to = self.scenes.first(where: { $0 !== scene && $0.frameInScreens.contains(g) })
                 else { return false }
