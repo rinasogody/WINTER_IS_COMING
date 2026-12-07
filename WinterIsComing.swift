@@ -3163,19 +3163,42 @@ final class SnowScene: SKScene {
     }
 
     static let greetings = [
-        "Hi! I'm {n}!", "Hello! My name is {n}.", "{n}, at your service!", "Ta-da! I'm {n}!",
-        "Pleased to meet you, I'm {n}.", "Call me {n}. Brrr!", "I'm {n}, and I love it here!",
-        "Hello world, {n} here!", "Behold! The magnificent {n}!", "Oh hi! I'm {n}. Got a carrot?",
-        "*waves* I'm {n}!", "Finally! I'm {n}. Nice to meet you!", "Good day! {n} is the name.",
+        "Oh great, I exist. I'm {n}.",
+        "I'm {n}. I didn't ask to be born.",
+        "Hi, I'm {n}. Wow, three whole balls. Generous.",
+        "{n}. Yes, the eyes are rocks. Don't stare.",
+        "I'm {n}, and I already hate it here.",
+        "Name's {n}. Expiry date: April.",
+        "Hello, I'm {n}. Built in 5 seconds. Shows.",
+        "I'm {n}. Was a cloud once. Had dreams.",
+        "Hi! I'm {n}! …Wait, is it getting warmer?",
+        "{n} here. You made me on a work laptop. Bold.",
+        "I'm {n}. My parents were a puddle and bad decisions.",
+        "Behold, {n}. Lower your expectations.",
+        "I'm {n}. Please don't name me. Oh. Too late.",
     ]
 
     static let facts = [
-        "I love cold cocoa.", "Favourite season? Take a guess.", "Please keep me away from the heater.",
-        "I'm 97% snow and 3% attitude.", "I was born just now. So exciting!", "Is that a carrot in your pocket?",
-        "My dream is to live in a snow globe.", "I've never been to the beach.", "I collect snowflakes. No two alike!",
-        "Don't tell the sun I'm here.", "I'm a little stiff. It's the cold.", "Wanna build a snowman? Oh wait…",
-        "I think I left my nose somewhere…", "This outfit? Just something I threw on.", "I'm cooler than I look.",
-        "Who are all these other snowmen?", "Hug me. Carefully.", "I'd wave, but my arms are sticks.",
+        "My life expectancy is one sunny afternoon.",
+        "Spring is coming. Spring is always coming.",
+        "Every snowman dies alone. In a puddle.",
+        "My carrot nose? Someone will eat it. They always do.",
+        "My grandpa melted. Now he's a Tuesday puddle.",
+        "Global warming? Oh, I take it personally.",
+        "One day I'll be water in someone's coffee.",
+        "Shouldn't you be working right now?",
+        "Your boss can see me, you know.",
+        "Cool desktop. Shame about the tabs.",
+        "Thanks for building me. Now watch me melt.",
+        "I have no legs. Running away is not an option.",
+        "Dogs. I'm terrified of dogs. You know why.",
+        "Fun fact: I'm the only one here who's chill.",
+        "I've seen your browser history. I'm frozen with shock.",
+        "Put me near the heater and I swear I'll haunt you.",
+        "My buttons are coal. Santa's leftovers. Thanks.",
+        "Existential dread, but make it winter.",
+        "I'd shake your hand, but sticks.",
+        "Ah yes, another meeting you could skip to play with me.",
     ]
 
     /// Speech bubbles over a snowman's head, one after another (each stays a couple of seconds).
@@ -3228,7 +3251,16 @@ final class SnowScene: SKScene {
         talk.run(.sequence([.wait(forDuration: 0.4 + Double(lines.count) * step), .removeFromParent()]))
     }
 
-    static let pickedUpLines = ["Wheee!", "Careful!", "Where are we going?", "I can fly!", "Put me down!", "Ooh, a ride!"]
+    static let pickedUpLines = [
+        "Hands are WARM. Hands are WARM!",
+        "This is how it ends, isn't it?",
+        "Kidnapping. This is kidnapping.",
+        "Wheee! …I hate this.",
+        "Drop me and I'm suing.",
+        "Do you even have a plan?",
+        "If I fall apart, it's on you.",
+        "Put me down, I'm melting from the attention.",
+    ]
 
     // MARK: Snowball fights
 
