@@ -48,7 +48,7 @@ enum Cfg {
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
-    static let titleBarDrop: CGFloat = 34    // snow on a maximized window sits this far below the menu bar (on its title bar)
+    static let titleBarDrop: CGFloat = 0     // snow on a maximized window sits this far below the menu bar (0 = right on the window's top edge)
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
     static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
