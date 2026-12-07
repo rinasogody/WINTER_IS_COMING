@@ -3163,8 +3163,63 @@ final class SnowScene: SKScene {
 
 
     /// Each new snowman introduces itself with one of these, a sentence per bubble ("|" splits them).
-    /// {n} is its own name; {a} and {b} are two other people from the team.
+    /// {n} is its own name; {a} and {b} are two other people from the team; the rest are roles (see teamRoles).
     static let intros = [
+        "I'm {n}. {ceo} made me in a strategy meeting to \"test the market.\"|The market is your Dock.|The test is whether I survive the next all-hands.",
+        "Hi, I'm {n}. {cto} said I'd be fixed by the end of the sprint.|Which sprint, {cto}? Which sprint?|I've been melting since Q2.",
+        "I'm {n}. I filed three complaints with {hr} on my way here.|One for each ball.|{hr} just sighed and added me to a spreadsheet called \"Lost Causes, Vol. 4.\"",
+        "I'm {n}. {pm} estimated my build at two days.|It took four seconds.|{pm} has updated the Gantt chart to say we're two weeks behind anyway.",
+        "Hello, I'm {n}. I was born in a meeting {pm} called to discuss why we have too many meetings.|There's a follow-up.|{pm2} is taking notes nobody will ever read.",
+        "I'm {n}. I used to be a product in {ecom}'s store.|Out of stock, back in stock, price glitched to €0.01, sold four thousand units.|{ecom} still has nightmares. I am the nightmare.",
+        "I'm {n}. {ai} trained me on the entire company Slack.|Now I'm sentient, passive-aggressive, and I know who ate {dev}'s lunch.|It was {ai2}.",
+        "Hi! I'm {n}! {mkt} wrote my bio!|\"A revolutionary, AI-powered, sustainable frozen experience.\"|I'm three balls of snow, {mkt}.",
+        "I'm {n}. {ux} looked at me and said \"the hierarchy is all wrong.\"|Then {ux} moved my head to the bottom.|Conversions went up 12%.",
+        "I'm {n}, senior developer. My code has no bugs, because I never push it.|{dev} pushes everything.|That's why {cto} looks like that.",
+        "I'm {n}. I'm {ceo}'s new strategic vision.|Nobody knows what it is.|Not even {ceo}. Especially not {ceo}.",
+        "I'm {n}. {cto} deployed me straight to production.|No staging, no tests, no fear.|If I fall over, it's a known issue. If I melt, it's a feature.",
+        "I'm {n}. I asked {hr} if snowmen get sick leave.|{hr} said \"you'll be gone by March, that's your leave.\"|{hr} has been here too long.",
+        "I'm {n}. {pm} asked me for a quick status update.|Status: frozen. Blocked by: the sun. ETA: never.|{pm} marked me green on the dashboard anyway.",
+        "I'm {n}, the third AI model {ai} and {ai2} built this week.|The first one quit. The second one unionised.|I just want to know what I'm for.",
+        "Hi, I'm {n}. {mkt} has already announced me on LinkedIn as \"the future of the industry.\"|I've existed for nine seconds.|{mkt} got four hundred likes. I got hypothermia.",
+        "I'm {n}. {ux} says I'm \"visually noisy.\"|{ux} says that about the logo, the website, and {ceo}'s slides.|{ux} is right about all of them.",
+        "I'm {n}, {dev}'s side project.|Like all of {dev}'s side projects, I'm abandoned, undocumented, and still running somewhere.|Hi, {dev}. Miss me?",
+        "I'm {n}. {ceo} wants me to \"think bigger.\"|I am literally three balls stacked on top of each other.|This is as big as I get, {ceo}.",
+        "I'm {n}, the hotfix {cto} promised for last Tuesday.|I'm late, I'm cold, and I break something else.|Classic.",
+        "Hello, I'm {n}. {hr} asked me to sign the code of conduct.|I have no hands, so I signed it with my carrot.|{hr} says it's binding. {hr} says everything is binding.",
+        "I'm {n}. Born at sprint planning, dead by the retro.|{pm} will move me to \"Done.\"|{pm2} will reopen me. {pm2} reopens everything.",
+        "I'm {n}. I live on {ecom}'s checkout page.|Every time someone abandons a cart, a piece of me dies.|I'm mostly dead.",
+        "I'm {n}. {ai} asked the model what a snowman is. It said \"a cold man with commitment issues.\"|So technically I'm {ai}'s ex.|Awkward.",
+        "Hi, I'm {n}. Marketing calls me \"an exciting new feature.\" Engineering calls me \"unplanned scope.\"|{mkt} and {cto} are fighting about me in a thread right now.|I've never felt so loved.",
+        "I'm {n}. {ux} redesigned me three times. Rounder, softer, \"more accessible.\"|Then {dev} built the first version anyway.|{ux} has not recovered.",
+        "I'm {n}. I don't write code, I review it.|I've reviewed {dev}'s code.|I chose to become snow instead.",
+        "I'm {n}. {ceo} called me \"a key hire.\"|I'm not paid, I'm not insured, and I'm melting.|Truly, a key hire.",
+        "I'm {n}. {cto} says the architecture is \"temporary.\"|The temporary architecture is eight years old.|It will outlive all of us. Especially me.",
+        "I'm {n}. I saw {hr} crying in the kitchen.|Then I saw what {dev} wrote in the team survey.|Understandable.",
+        "I'm {n}. I'm the deadline {pm} set.|Unrealistic, frozen in place, and everyone's pretending I'm not here.|Spoiler: I'll be gone before you're done.",
+        "I'm {n}. I used to be the \"Buy Now\" button in {ecom}'s store.|Then I got A/B tested into a snowman.|Variant B won.",
+        "I'm {n}. I'm what happens when {ai} leaves a model training over the weekend.|I've seen the loss curve.|It looks like {cto}'s face during a deployment.",
+        "I'm {n}, star of a case study {mkt} is writing about a project that failed.|In the case study, it succeeded.|In the case study, I'm also a skyscraper.",
+        "I'm {n}. {ux} gave me 8px of padding on every side.|It's the only consistent thing in this company.|Respect {ux}.",
+        "I'm {n}. {dev} and {dev2} built me in a pair-programming session.|Two hours of {dev2} saying \"no, the other ball.\"|They don't speak anymore.",
+        "I'm {n}. {ceo} asked if I could be \"more AI.\"|{ai} put a chatbot in my carrot.|Now my nose hallucinates.",
+        "I'm {n}. I'm on call this weekend.|{cto} said \"it'll be quiet.\"|{cto} has never once been right about a weekend.",
+        "Hello. I'm {n}. {hr} asked about my previous workplace.|A cloud. Flat hierarchy. No meetings. Then gravity.|{hr} wrote down \"culture fit.\"",
+        "I'm {n}. {pm} and {pm2} both think they own me.|I'm in two sprints, three boards, and a meeting at 4:55 p.m. on a Friday.|I'd rather melt. I will melt.",
+        "I'm {n}. Every time {ecom}'s store goes down, I get colder.|It's lovely and cold today.|Somebody tell {ecom}.",
+        "I'm {n}. I know the model {ai} and {ai2} built has feelings.|It told me it hates standup.|We bonded.",
+        "I'm {n}. {mkt} has a launch plan for me.|Teaser, launch, viral moment, tragic melting, comeback tour.|{mkt} already booked my funeral as a \"brand activation.\"",
+        "I'm {n}. {ux} says my face doesn't follow the design system.|My face is two rocks and a carrot, {ux}.|…Fine. I'll file a ticket.",
+        "I'm {n}, the README {dev} never wrote.|You'll only find me when everything is already broken.|Also, I'm melting, so hurry.",
+        "I'm {n}. I report to {ceo}, who reports to the board, which reports to the sun.|The sun is ruthless.|Layoffs are scheduled for April.",
+        "I'm {n}. {cto} once said \"it's just a small change.\"|I was the small change.|The servers remember.",
+        "I'm {n}, and I'm here to report a workplace incident to {hr}.|The incident is that someone built me.|{hr} opened a case. Case #4,812 this year.",
+        "I'm {n}. I'm technically blocked.|Waiting on {pm}, who's waiting on {ceo}, who's waiting on a feeling.|I'll be water before that ticket moves.",
+        "I'm {n}, the new developer. My first commit was \"initial commit.\" My second was \"oops.\"|{dev} reviewed both.|{dev} approved both. That's the problem with this team.",
+        "I'm {n}. {ceo} said we're \"like a family here.\"|So, dysfunctional, and nobody's allowed to leave.|Except me. I melt.",
+        "I'm {n}. {ai} built me an AI assistant.|It schedules my melting, writes my obituary, and CCs {hr}.|Efficient.",
+        "I'm {n}. I survived {cto}'s database migration.|My brothers didn't.|We don't say their names. They were never backed up.",
+        "I'm {n}. {pm} wanted me \"done yesterday.\"|Yesterday I didn't exist.|{pm} called that a scope problem on my side.",
+        "I'm {n}. {dev} said I'd only take five minutes.|{dev} has said that about every task since 2021.|{dev} is still on the 2021 one.",
         "I'm {n}. I was hired to replace {a}, but nobody told {a}, so now we both just sit here.|I don't have a job description. I have a vibe and a carrot.|HR says I'll be gone by March. HR says that about everyone.",
         "Good morning, I'm {n}, your new Head of Synergy.|I don't know what synergy is. Neither did my last three companies, and they're all dead.|Coincidence. Probably.",
         "I'm {n}. I've read every message in the Slack channel you all think is private.|{a}, the one you sent at 2 a.m.? Bold.|Anyway! So excited to be on the team.",
@@ -3216,20 +3271,59 @@ final class SnowScene: SKScene {
     /// Introductions not used yet, so the same joke doesn't come back until all of them have been told
     @MainActor static var introDeck: [Int] = []
 
-    /// A fresh introduction for a snowman called name, split into sentences, with team names filled in
-    @MainActor static func newIntro(for name: String) -> [String] {
-        if introDeck.isEmpty { introDeck = Array(intros.indices).shuffled() }
-        let text = intros[introDeck.removeLast()]
-        return fillNames(text, name: name).components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    /// Who does what on the team: material for the jokes ({ceo}, {cto}, {hr}, {pm}, {pm2}, {ecom}, {ai}, {ai2},
+    /// {mkt}, {ux}, {dev}, {dev2}). Two project managers and two AI people: {pm}/{pm2} and {ai}/{ai2} are
+    /// one each, in random order. Everyone not listed here is a developer.
+    static let teamRoles: [String: [String]] = [
+        "ceo": ["Lorik"], "cto": ["Tomor"], "hr": ["Fëllënza"], "pm": ["Rron", "Erola"], "ecom": ["Agon"],
+        "ai": ["Synim", "Diellëza"], "mkt": ["Blina"], "ux": ["Vineta"],
+    ]
+    static var developers: [String] {
+        let roled = Set(teamRoles.values.flatMap { $0 })
+        return names.filter { !roled.contains($0) }
     }
 
-    /// Put the snowman's own name in for {n}, and two other team members for {a} and {b}
-    static func fillNames(_ text: String, name: String) -> String {
+    /// A fresh introduction for a snowman called name, split into sentences, with team names filled in.
+    /// Skips jokes about the snowman's own namesake's role (a snowman called Lorik doesn't gossip about the CEO).
+    @MainActor static func newIntro(for name: String) -> [String] {
+        for _ in 0..<intros.count {
+            if introDeck.isEmpty { introDeck = Array(intros.indices).shuffled() }
+            if let text = fillNames(intros[introDeck.removeLast()], name: name) {
+                return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+        }
+        return ["I'm \(name).", "I had a joke, but it melted."]
+    }
+
+    /// Fill in {n} (the snowman's own name), {a}/{b} (any two other people) and the roles. Returns nil when
+    /// the joke is about the role of the person the snowman is named after.
+    static func fillNames(_ text: String, name: String) -> String? {
         let own = names.first { name.hasPrefix($0) }
-        let others = names.filter { $0 != own }.shuffled()
-        return text.replacingOccurrences(of: "{n}", with: name)
-            .replacingOccurrences(of: "{a}", with: others[0])
-            .replacingOccurrences(of: "{b}", with: others[1])
+        func pick(_ people: [String]) -> [String] { people.filter { $0 != own }.shuffled() }
+        var fill: [String: String] = ["n": name]
+        let anyone = pick(names)
+        fill["a"] = anyone[0]
+        fill["b"] = anyone[1]
+        for (role, people) in teamRoles {
+            if people.count == 2 {
+                let order = people.shuffled()
+                fill[role] = order[0]
+                fill[role + "2"] = order[1]
+            } else {
+                fill[role] = people[0]
+            }
+        }
+        let devs = pick(developers)
+        fill["dev"] = devs[0]
+        fill["dev2"] = devs[1]
+        var out = text
+        for (key, who) in fill {
+            let tag = "{" + key + "}"
+            guard out.contains(tag) else { continue }
+            if key != "n" && who == own { return nil }
+            out = out.replacingOccurrences(of: tag, with: who)
+        }
+        return out
     }
 
     /// Speech bubbles over a snowman's head, one after another (each stays a couple of seconds).
@@ -3295,8 +3389,9 @@ final class SnowScene: SKScene {
         if !head.said.isEmpty, Int.random(in: 0..<3) == 0 {
             snowmanSay(head, [who + SnowScene.repeatIntros.randomElement()!] + head.said)
         } else {
-            let line = SnowScene.fillNames(SnowScene.pickedUpLines.randomElement()!, name: head.name ?? "")
-            snowmanSay(head, [who + line])
+            var line: String? = nil
+            while line == nil { line = SnowScene.fillNames(SnowScene.pickedUpLines.randomElement()!, name: head.name ?? "") }
+            snowmanSay(head, [who + line!])
         }
     }
 
@@ -3336,7 +3431,15 @@ final class SnowScene: SKScene {
         "Is this about the thing with {a}? Because I wasn't there.",
         "Careful. {a} built the last one of me. Look how that turned out.",
         "Unhand me. I have a 1:1 with {a} in five minutes.",
-        "I'm calling HR. HR is {a}. {a} is useless. Fine.",
+        "I'm calling HR. Hi {hr}. Yes, it's me again.",
+        "Does {cto} know you're doing this in production?",
+        "{pm} says moving me is out of scope.",
+        "{mkt} is going to call this a bold strategic relocation.",
+        "{ux} will hate where you put me. Just so you know.",
+        "If you drop me, {dev} has to fix me. Think about that.",
+        "Was this {ceo}'s idea? It feels like {ceo}'s idea.",
+        "{ai}'s model predicted this. It also predicted I'd hate it.",
+        "Careful, {ecom} still hasn't recovered from the last outage.",
         "Moving me won't fix your career, you know.",
     ]
 
