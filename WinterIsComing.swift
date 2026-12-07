@@ -582,9 +582,29 @@ func makeSnowGunArt(cannon: Bool, width W: CGFloat) -> SnowGunArt {
             slot(rect(82, 122, 46, 3, cut: 1.5))
             glint(96, 102, 4); glint(205, 93, 5); glint(132, 130, 3.5); glint(70, 100, 3)
         } else {
+            // A car wheel under the carriage (behind it, clear of the barrel): darker tyre with tread, flat rim
+            let hub = CGPoint(x: 165, y: 38)
+            func disc(_ r: CGFloat) -> CGPath { CGPath(ellipseIn: CGRect(x: hub.x - r, y: hub.y - r, width: r * 2, height: r * 2), transform: nil) }
+            ice(disc(38), facets: 4)
+            ctx.addPath(disc(38)); ctx.setFillColor(CGColor(red: 0.30, green: 0.35, blue: 0.45, alpha: 0.5)); ctx.fillPath()
+            for i in 0..<24 {
+                let a = CGFloat(i) * .pi / 12
+                let tread = CGMutablePath()
+                tread.move(to: CGPoint(x: hub.x + cos(a) * 33.5, y: hub.y + sin(a) * 33.5))
+                tread.addLine(to: CGPoint(x: hub.x + cos(a) * 37.5, y: hub.y + sin(a) * 37.5))
+                ctx.addPath(tread); ctx.setStrokeColor(CGColor(red: 0.28, green: 0.32, blue: 0.42, alpha: 0.7)); ctx.setLineWidth(2); ctx.strokePath()
+            }
+            ice(disc(25), facets: 2)
+            ctx.addPath(disc(25)); ctx.setFillColor(CGColor(red: 0.45, green: 0.50, blue: 0.60, alpha: 0.16)); ctx.fillPath()
+            ctx.addPath(disc(21)); ctx.setStrokeColor(CGColor(red: 0.6, green: 0.67, blue: 0.8, alpha: 0.5)); ctx.setLineWidth(1); ctx.strokePath()
+            for i in 0..<5 {                                    // lug nuts
+                let a = CGFloat(i) * 2 * .pi / 5 + .pi / 2
+                slot(CGPath(ellipseIn: CGRect(x: hub.x + cos(a) * 11 - 1.8, y: hub.y + sin(a) * 11 - 1.8, width: 3.6, height: 3.6), transform: nil))
+            }
+            ice(disc(6), facets: 0)                              // centre cap
             // Trail of the carriage, reaching back to the ground
-            ice(poly([CGPoint(x: 42, y: 0), CGPoint(x: 66, y: 0), CGPoint(x: 168, y: 60), CGPoint(x: 162, y: 86), CGPoint(x: 140, y: 90)]), facets: 4)
-            ice(poly([CGPoint(x: 118, y: 58), CGPoint(x: 186, y: 56), CGPoint(x: 198, y: 100), CGPoint(x: 128, y: 112)]), facets: 4)   // cheek
+            ice(poly([CGPoint(x: 42, y: 0), CGPoint(x: 66, y: 0), CGPoint(x: 140, y: 80), CGPoint(x: 136, y: 96), CGPoint(x: 122, y: 96)]), facets: 4)
+            ice(poly([CGPoint(x: 126, y: 77), CGPoint(x: 202, y: 77), CGPoint(x: 198, y: 100), CGPoint(x: 132, y: 110)]), facets: 4)   // cheek, resting on the wheel
             // Barrel: cascabel knob, tapered body with reinforcing bands and a swelled muzzle, aimed 25° up
             let t = barrelT
             ice(CGPath(ellipseIn: CGRect(x: -86, y: -9, width: 18, height: 18), transform: [t]), facets: 1)
@@ -601,23 +621,6 @@ func makeSnowGunArt(cannon: Bool, width W: CGFloat) -> SnowGunArt {
             let f0 = CGPoint(x: -48, y: 25).applying(t)
             let fp = CGMutablePath(); fp.move(to: f0); fp.addQuadCurve(to: fuse, control: CGPoint(x: f0.x + 7, y: f0.y + 6))
             ctx.addPath(fp); ctx.setStrokeColor(CGColor(red: 0.35, green: 0.25, blue: 0.15, alpha: 1)); ctx.setLineWidth(2); ctx.strokePath()
-            // Spoked wheel in front: rim, twelve spokes and a hub
-            let hub = CGPoint(x: 165, y: 62)
-            let rim = CGMutablePath()
-            rim.addEllipse(in: CGRect(x: hub.x - 60, y: hub.y - 60, width: 120, height: 120))
-            rim.addEllipse(in: CGRect(x: hub.x - 50, y: hub.y - 50, width: 100, height: 100))
-            ctx.saveGState()
-            ctx.addPath(rim); ctx.clip(using: .evenOdd)
-            ice(CGPath(ellipseIn: CGRect(x: hub.x - 61, y: hub.y - 61, width: 122, height: 122), transform: nil), facets: 6)
-            ctx.restoreGState()
-            ctx.addEllipse(in: CGRect(x: hub.x - 50, y: hub.y - 50, width: 100, height: 100)); ctx.setStrokeColor(deep); ctx.setLineWidth(1); ctx.strokePath()
-            for i in 0..<12 {
-                let a = CGFloat(i) * .pi / 6
-                let s = CGAffineTransform(translationX: hub.x, y: hub.y).rotated(by: a)
-                ice(poly([CGPoint(x: 10, y: -3), CGPoint(x: 51, y: -2.2), CGPoint(x: 51, y: 2.2), CGPoint(x: 10, y: 3)], s), facets: 0)
-            }
-            ice(CGPath(ellipseIn: CGRect(x: hub.x - 13, y: hub.y - 13, width: 26, height: 26), transform: nil), facets: 2)
-            ice(CGPath(ellipseIn: CGRect(x: hub.x - 5, y: hub.y - 5, width: 10, height: 10), transform: nil), facets: 0)
             // The ammo crate behind the cannon, where the snowballs go
             ice(rect(20, 0, 58, 41, cut: 3), facets: 4)
             for y in [13, 27] as [CGFloat] { slot(rect(22, y, 54, 1.6)) }
