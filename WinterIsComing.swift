@@ -3029,7 +3029,7 @@ final class SnowScene: SKScene {
         dragTarget = mouse()                 // follow the mouse, even past the edge of this screen
         // Dragged onto another screen: the ball (or whole snowman) moves over to that screen's snow
         let g = NSEvent.mouseLocation
-        if let sc = screen, !sc.frame.contains(g), let pass = passDrag {
+        if !frameInScreens.contains(g), let pass = passDrag {
             let st = b.carried ? stack(from: b) : [b]
             let look = b.carried ? st.last?.look : nil
             if pass(g, st.map { $0.r }, look, dragOffset, dragVel) {
@@ -3108,6 +3108,9 @@ final class SnowScene: SKScene {
     /// Moves a dragged ball or snowman to the screen under this global point: ball sizes (bottom to top),
     /// snowman look, grab offset, velocity. Returns false if no other screen is there.
     var passDrag: ((CGPoint, [CGFloat], (face: Int, outfit: Int)?, CGPoint, CGVector) -> Bool)?
+
+    /// This screen's area in global coordinates (kept by the scene itself: macOS can swap the NSScreen objects)
+    var frameInScreens: CGRect { CGRect(origin: origin, size: size) }
 
     /// A ball or snowman dragged in from another screen: it carries on being dragged here
     func adoptDrag(radii: [CGFloat], look: (face: Int, outfit: Int)?, offset: CGPoint, vel: CGVector) {
@@ -4103,8 +4106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
             scene.passDrag = { [weak self, weak scene] g, radii, look, offset, vel in
-                guard let self, let to = self.scenes.first(where: { $0 !== scene && ($0.screen?.frame.contains(g) ?? false) })
+                guard let self, let to = self.scenes.first(where: { $0 !== scene && $0.frameInScreens.contains(g) })
                 else { return false }
+                print("❄︎ snowball dragged over to the other screen")
                 to.adoptDrag(radii: radii, look: look, offset: offset, vel: vel)
                 return true
             }
