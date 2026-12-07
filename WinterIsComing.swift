@@ -242,6 +242,44 @@ let layers: [Layer] = [
     return SKTexture(image: img)
 }
 
+/// A synthesized ice-shatter sound (WAV): a sharp crack, a burst of breaking ice, then shards tinkling down
+func makeShatterWAV() -> Data {
+    let sr = 44100.0, n = Int(sr * 1.5)
+    var buf = [Double](repeating: 0, count: n)
+    var prev = 0.0
+    for i in 0..<n {
+        let t = Double(i) / sr
+        let w = Double.random(in: -1...1), hp = w - prev   // high-passed noise sounds icy and glassy
+        prev = w
+        let burst = min(1, max(0, t - 0.008) / 0.01) * exp(-max(0, t - 0.018) / 0.14)
+        buf[i] = hp * (0.9 * exp(-t / 0.01) + 0.45 * burst) + 0.5 * sin(2 * .pi * 75 * t) * exp(-t / 0.045)
+    }
+    for _ in 0..<80 {                                       // shards clinking as they fall, thinning out over time
+        let start = 0.012 - log(Double.random(in: 0.001...1)) * 0.22
+        guard start < 1.3 else { continue }
+        let amp = 0.3 * exp(-start / 0.55) * Double.random(in: 0.35...1)
+        let f = Double.random(in: 2200...8000), tau = Double.random(in: 0.012...0.08)
+        let s0 = Int(start * sr), len = min(n - s0, Int(tau * 6 * sr))
+        for j in 0..<max(0, len) {
+            let t = Double(j) / sr
+            let e = exp(-t / tau) * min(1, t / 0.0004)
+            buf[s0 + j] += amp * e * (sin(2 * .pi * f * t) + 0.6 * sin(2 * .pi * f * 1.73 * t) + 0.3 * sin(2 * .pi * f * 2.41 * t))
+        }
+    }
+    let peak = max(0.001, buf.map(abs).max() ?? 1)
+    var d = Data()
+    func u32(_ x: UInt32) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
+    func u16(_ x: UInt16) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
+    d.append(contentsOf: Array("RIFF".utf8)); u32(UInt32(36 + n * 2)); d.append(contentsOf: Array("WAVEfmt ".utf8))
+    u32(16); u16(1); u16(1); u32(44100); u32(88200); u16(2); u16(16)
+    d.append(contentsOf: Array("data".utf8)); u32(UInt32(n * 2))
+    for v in buf { u16(UInt16(bitPattern: Int16(max(-1, min(1, v / peak * 0.9)) * 32767))) }
+    return d
+}
+
+/// A few takes of the shatter sound, so breaking ice doesn't sound the same every time (built on first use)
+@MainActor let shatterSounds: [NSSound] = (0..<3).compactMap { _ in NSSound(data: makeShatterWAV()) }
+
 // Little grey-blue specks on top of the body; this layer rotates so you can see the ball roll
 @MainActor func makeSpeckTexture() -> SKTexture {
     let s: CGFloat = 128
@@ -2502,7 +2540,7 @@ final class SnowScene: SKScene {
         let level = frost[s]
         frost[s] = 0
         pushFrost()
-        (NSSound(named: "Glass")?.copy() as? NSSound)?.play()
+        if let snd = shatterSounds.randomElement()?.copy() as? NSSound { snd.volume = Float(0.5 + 0.5 * level); snd.play() }
         crackFlash(at: p)
         for q in pts { spawnShard(at: q, from: p, size: rnd(12, 34) * (0.7 + 0.5 * level)) }
     }
