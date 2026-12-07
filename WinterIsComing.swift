@@ -3587,10 +3587,27 @@ final class SnowScene: SKScene {
         }
 
         computeOcclusion()
+        clearBehindDock()
         updateLights()
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
+    }
+
+    /// Is this x on the ground hidden behind the Dock?
+    func behindDock(_ x: CGFloat) -> Bool {
+        guard let r = dockRect else { return false }
+        return x > r.minX - 4 && x < r.maxX + 4
+    }
+
+    /// No snow on the ground behind the Dock, not even what a snowball splat or a slide spreads there
+    func clearBehindDock() {
+        guard let g = ground, let r = dockRect, let lo = g.col(at: max(0, r.minX - 4)),
+              let hi = g.col(at: min(size.width - 1, r.maxX + 4)), lo <= hi else { return }
+        for c in lo...hi where g.h[c] > 0 {
+            g.h[c] = 0
+            g.dirty = true
+        }
     }
 
     func updateDock() {
@@ -3728,8 +3745,9 @@ final class SnowScene: SKScene {
                     }
                 } }
                 // Finally the bottom of the screen
+                // (snow that falls behind the Dock just disappears: you can't reach it there)
                 if !gone, let g = ground, let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                    if !g.occ[c] && !behindDock(g.colX(c)) { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
                     gone = true
                 }
             }
