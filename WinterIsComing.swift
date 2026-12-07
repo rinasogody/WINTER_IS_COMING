@@ -48,7 +48,6 @@ enum Cfg {
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
-    static let titleBarDrop: CGFloat = 0     // snow on a maximized window sits this far below the menu bar (0 = right on the window's top edge)
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
     static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
@@ -3640,12 +3639,6 @@ final class SnowScene: SKScene {
     // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
     func pollWindows(dt: CGFloat) {
         let bounds = CGRect(origin: .zero, size: size)
-        // A maximized or full-screen window's top edge is right under the menu bar, so its snow would sit
-        // behind the menu bar: visible, but every click goes to the menu bar. Let the snow sit on the
-        // window's title bar instead. (macOS reports no menu bar on secondary displays even though they show one,
-        // so take the biggest of this screen's, the main screen's and the standard height.)
-        func band(_ s: NSScreen?) -> CGFloat { s.map { $0.frame.maxY - $0.visibleFrame.maxY } ?? 0 }
-        let topLimit = size.height - max(band(screen), band(NSScreen.screens.first), NSStatusBar.system.thickness)
         var newOrder: [(id: Int, rect: CGRect)] = []
         if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
             for w in info {
@@ -3656,9 +3649,8 @@ final class SnowScene: SKScene {
                       let b = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
                 let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
                 if alpha < 0.05 || b.width < 80 || b.height < 40 { continue }
-                var lr = CGRect(x: b.minX - origin.x, y: primaryH - b.maxY - origin.y, width: b.width, height: b.height)
+                let lr = CGRect(x: b.minX - origin.x, y: primaryH - b.maxY - origin.y, width: b.width, height: b.height)
                 if !lr.intersects(bounds) { continue }   // window is on another screen
-                if lr.maxY > topLimit - 2 { lr.size.height = topLimit - Cfg.titleBarDrop - lr.minY }
                 if lr.height < 40 { continue }
                 newOrder.append((id: numN.intValue, rect: lr))
             }
