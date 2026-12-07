@@ -29,7 +29,7 @@ enum Cfg {
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
     static let ballMaxRadius: CGFloat = 28   // and stops growing at this size
-    static let maxBalls = 20                 // oldest resting snowballs are removed beyond this (never snowmen)
+    static let maxBalls = 30                 // smallest loose snowballs are removed beyond this (never snowmen)
     static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
     static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
     static let elfScale: CGFloat = 1.1       // size of the elf
@@ -3500,11 +3500,15 @@ final class SnowScene: SKScene {
         }
     }
 
+    /// Too many snowballs: remove the smallest loose ones first (the tiny ones that start whenever the mouse
+    /// brushes over snow), so a big ball you rolled yourself stays. Snowmen are never removed.
     func trimBalls() {
-        while balls.count > Cfg.maxBalls,
-              let i = balls.firstIndex(where: { b in
-                  !b.falling && !b.dragging && b.decor == nil && b !== activeBall && b.below == nil && above(b) == nil
-              }) {
+        while balls.count > Cfg.maxBalls {
+            let loose = balls.indices.filter { i in
+                let b = balls[i]
+                return !b.falling && !b.dragging && b.decor == nil && b !== activeBall && b.below == nil && above(b) == nil
+            }
+            guard let i = loose.min(by: { balls[$0].r < balls[$1].r }) else { return }
             balls[i].node.removeFromParent()
             balls.remove(at: i)
         }
@@ -3795,8 +3799,12 @@ final class SnowScene: SKScene {
            abs(old.minX - r.minX) < 0.5, abs(old.width - r.width) < 0.5, abs(old.maxY - r.maxY) < 0.5 {
             return
         }
-        // Dock resized (new app opened, magnification): drop its snow and start again
+        // Dock resized (new app opened, magnification): drop its snow and start again. Snowballs and
+        // snowmen standing on it stay on the resized Dock instead of falling off and bursting.
+        var residents: [Snowball] = []
         if let p = dockPile {
+            residents = balls.filter { $0.pile === p && !$0.falling && !$0.dragging }
+            for b in residents { b.pile = nil }
             release(p, vel: .zero, id: SnowScene.dockID)
             p.remove()
             dockPile = nil
@@ -3807,6 +3815,9 @@ final class SnowScene: SKScene {
             let inset = min(Cfg.dockSnowInset, r.width / 4)
             dockPile = Pile(minX: r.minX + inset, topY: r.maxY + Cfg.dockTopOffset, width: r.width - 2 * inset,
                             maxH: Cfg.dockPileMax, parent: world)
+        }
+        for b in residents {
+            if let d = dockPile { land(b, on: d) } else { b.drop(vel: .zero) }
         }
     }
 
