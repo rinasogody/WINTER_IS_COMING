@@ -3430,6 +3430,14 @@ final class SnowScene: SKScene {
                         splat(b, on: p)              // falling snowballs burst into a heap of snow
                         gone = true
                     }
+                } else if b.y + b.r < 0, isOpenBelow(b.x), let pass = passDown {
+                    // Fell through the bottom onto the screen below: it carries on falling there
+                    let st = b.carried ? stack(from: b) : [b]
+                    let head = st.last!
+                    if pass(b.x + origin.x, b.vel, st.map { $0.r }, b.carried ? head.look : nil) {
+                        for x in st.dropFirst() { x.node.removeFromParent(); balls.removeAll { $0 === x } }
+                    }
+                    gone = true
                 } else if b.y < -b.r * 2 || b.x < -100 || b.x > size.width + 100 {
                     gone = true
                 }
@@ -3447,6 +3455,8 @@ final class SnowScene: SKScene {
                     b.y = under.y + under.r + b.r * 0.82   // sits slightly sunk into the ball below
                     b.node.isHidden = under.node.isHidden
                 }
+            } else if let p = b.pile, p === ground, isOpenBelow(b.x) {
+                b.drop(vel: .zero)                 // no ground here (another screen is below): fall through
             } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
                 land(b, on: d)                     // hidden behind the Dock: hop up onto it where you can see it
                 b.layout()
@@ -3462,11 +3472,11 @@ final class SnowScene: SKScene {
             }
             if gone {
                 b.node.removeFromParent()
-                balls.remove(at: i)
+                if let k = balls.firstIndex(where: { $0 === b }) { balls.remove(at: k) }
             } else {
                 b.layout()
             }
-            i -= 1
+            i = min(i, balls.count) - 1
         }
     }
 
@@ -3485,7 +3495,7 @@ final class SnowScene: SKScene {
         // Anything that would end up on the ground behind the Dock lands on top of the Dock instead
         if let d = dockPile, behindDock(x), let c = d.col(at: x), bottom < d.surface(c) { return d }
         // The ground catches everything that reaches the bottom, even where a window covers it
-        if let g = ground, let c = g.col(at: x), bottom < g.surface(c) { return g }
+        if let g = ground, !isOpenBelow(x), let c = g.col(at: x), bottom < g.surface(c) { return g }
         return nil
     }
 
@@ -3613,6 +3623,42 @@ final class SnowScene: SKScene {
 
     /// Is this x on the ground hidden behind the Dock?
     var meltAcc: CGFloat = 0
+
+    /// Stretches of the bottom edge (local x) where another screen sits right below this one. There is no
+    /// ground there: snow falls through, and snowballs and snowmen drop down onto the screen below.
+    var openBelow: [ClosedRange<CGFloat>] = []
+    /// Hands a falling snowball or snowman to the screen below: global x, velocity, ball sizes bottom to top, snowman look
+    var passDown: ((CGFloat, CGVector, [CGFloat], (face: Int, outfit: Int)?) -> Bool)?
+
+    func isOpenBelow(_ x: CGFloat) -> Bool { openBelow.contains { $0.contains(x) } }
+
+    /// A snowball or snowman falling in from the screen above, at local x
+    func dropIn(x: CGFloat, vel: CGVector, radii: [CGFloat], look: (face: Int, outfit: Int)?) {
+        guard let bt = ballTex, let st = speckTex, !radii.isEmpty else { return }
+        var built: [Snowball] = []
+        for (i, rr) in radii.enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            b.x = min(max(x, rr), size.width - rr)
+            if let below = built.last {
+                b.below = below
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.y = size.height + rr + 4             // just above the top of this screen
+            }
+            b.node.zPosition = (radii.count > 1 ? 8 : 6.5) + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        if let l = look, built.count >= 3 {
+            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
+            built[0].carried = true                    // falls as one piece
+        }
+        built[0].drop(vel: CGVector(dx: vel.dx, dy: min(vel.dy, -60)))
+        trimBalls()
+    }
 
     func behindDock(_ x: CGFloat) -> Bool {
         guard let r = dockRect else { return false }
@@ -3766,7 +3812,7 @@ final class SnowScene: SKScene {
         if let g = ground {
             for c in 0..<g.count {
                 let pt = CGPoint(x: g.colX(c), y: 1)
-                var o = false
+                var o = isOpenBelow(pt.x)              // another screen below: no ground here
                 for item in order where item.rect.contains(pt) { o = true; break }
                 if o != g.occ[c] {
                     g.occ[c] = o
@@ -4094,6 +4140,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.screen = screen
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
+            // Where another screen sits right below this one, the bottom edge is open
+            let f = screen.frame
+            scene.openBelow = NSScreen.screens.compactMap { o in
+                guard o != screen, abs(o.frame.maxY - f.minY) < 2 else { return nil }
+                let lo = max(f.minX, o.frame.minX), hi = min(f.maxX, o.frame.maxX)
+                return hi > lo ? (lo - f.minX)...(hi - f.minX) : nil
+            }
+            scene.passDown = { [weak self] gx, vel, radii, look in
+                guard let self, let below = self.scenes.first(where: { s in
+                    guard let fr = s.screen?.frame else { return false }
+                    return abs(fr.maxY - f.minY) < 2 && gx >= fr.minX && gx <= fr.maxX
+                }) else { return false }
+                below.dropIn(x: gx - below.origin.x, vel: vel, radii: radii, look: look)
+                return true
+            }
             scene.isPaused = userPaused
             view.presentScene(scene)
             window.contentView = view
