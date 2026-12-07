@@ -3295,7 +3295,7 @@ final class SnowScene: SKScene {
             if let p = piles[item.id], mouseOver(p, m) { return p }
             if item.rect.contains(m) { return nil }      // over a window's content
         }
-        if let g = ground, mouseOver(g, m) { return g }
+        if let g = ground, !behindDock(m.x), mouseOver(g, m) { return g }   // nothing to roll behind the Dock
         return nil
     }
 
@@ -3329,7 +3329,10 @@ final class SnowScene: SKScene {
         guard let b = activeBall else { return }
 
         // Move the ball to the mouse, staying on the surface
-        let lo = p.minX + b.r, hi = p.minX + p.width - b.r
+        var lo = p.minX + b.r, hi = p.minX + p.width - b.r
+        if p === ground, let r = dockRect {      // on the ground, a ball stops at the end of the Dock
+            if b.x <= r.midX { hi = min(hi, r.minX - 4 - b.r) } else { lo = max(lo, r.maxX + 4 + b.r) }
+        }
         let newX = lo < hi ? min(max(m.x, lo), hi) : b.x
         let moved = newX - b.x
         guard abs(moved) > 0.01 else { return }
@@ -3442,6 +3445,8 @@ final class SnowScene: SKScene {
                     b.y = under.y + under.r + b.r * 0.82   // sits slightly sunk into the ball below
                     b.node.isHidden = under.node.isHidden
                 }
+            } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
+                land(b, on: d)                     // a ball behind the Dock hops up onto it, where you can reach it
             } else if let p = b.pile {
                 if let c = p.col(at: b.x) {
                     b.node.isHidden = p.occ[c]     // hidden behind a window in front
@@ -3474,6 +3479,8 @@ final class SnowScene: SKScene {
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
         }
+        // Anything that would land on the ground behind the Dock lands on top of the Dock instead
+        if let d = dockPile, behindDock(x), let c = d.col(at: x), bottom < d.surface(c) { return d }
         // The ground catches everything that reaches the bottom, even where a window covers it
         if let g = ground, let c = g.col(at: x), bottom < g.surface(c) { return g }
         return nil
@@ -3752,6 +3759,8 @@ final class SnowScene: SKScene {
                 }
             }
             if !gone {
+                // Snow that slips behind the Dock (past its top) is gone
+                if let r = dockRect, behindDock(p.x), p.y < r.maxY - 3 { gone = true }
                 // Flakes that fall "behind" a window disappear
                 if !f.inFront {
                     for item in order where item.rect.contains(p) { gone = true; break }
