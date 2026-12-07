@@ -20,8 +20,6 @@ enum Cfg {
     static let pollInterval = 1.0 / 30.0     // how often window positions are checked (s)
     static let maxClumps = 900               // max number of falling snow clumps at once
     static let dockPileMax: CGFloat = 18     // max snow height on the Dock
-    static let meltRate: CGFloat = 0.012     // snow melts this many px per second (plus a little more where it's deep)
-    static let dockDrift: CGFloat = 12       // how fast snow hidden behind the Dock slides out past its ends (fraction/s)
     static let dockPad: CGFloat = 4          // extra width of the Dock pile on each side of the icon area
     static let dockTopOffset: CGFloat = -1   // lower it if the snow floats above the Dock, raise it if it sinks in
     static let fallSpeed: CGFloat = 1.5      // falling speed multiplier (1 = original, bigger = faster)
@@ -289,7 +287,6 @@ let layers: [Layer] = [
     var isClump = false          // true = clump sliding off a surface (affected by gravity)
     var ignoreID = -1            // don't land right back on the surface it came from
     var ignoreUntil: CGFloat = 0
-    var blown = false            // swept away by a gust: never lands, just flies off the screen
 
     init(texture: SKTexture) { node = SKSpriteNode(texture: texture) }
 }
@@ -2249,7 +2246,6 @@ final class SnowScene: SKScene {
         let L = layers[li]
         f.inFront = Cfg.flakesInFront && li == 0 && CGFloat.random(in: 0...1) < Cfg.inFrontFraction
         f.isClump = false
-        f.blown = false
         f.ignoreID = -1
         f.size = CGFloat.random(in: L.size)
         f.vel = CGVector(dx: 0, dy: -CGFloat.random(in: L.speed) * Cfg.fallSpeed)
@@ -2267,7 +2263,6 @@ final class SnowScene: SKScene {
         let f = obtain()
         f.isClump = true
         f.inFront = false
-        f.blown = false
         f.size = rnd(2.5, 5)
         f.vel = vel
         f.ignoreID = sourceID
@@ -3430,14 +3425,6 @@ final class SnowScene: SKScene {
                         splat(b, on: p)              // falling snowballs burst into a heap of snow
                         gone = true
                     }
-                } else if b.y + b.r < 0, isOpenBelow(b.x), let pass = passDown {
-                    // Fell through the bottom onto the screen below: it carries on falling there
-                    let st = b.carried ? stack(from: b) : [b]
-                    let head = st.last!
-                    if pass(b.x + origin.x, b.vel, st.map { $0.r }, b.carried ? head.look : nil) {
-                        for x in st.dropFirst() { x.node.removeFromParent(); balls.removeAll { $0 === x } }
-                    }
-                    gone = true
                 } else if b.y < -b.r * 2 || b.x < -100 || b.x > size.width + 100 {
                     gone = true
                 }
@@ -3455,11 +3442,6 @@ final class SnowScene: SKScene {
                     b.y = under.y + under.r + b.r * 0.82   // sits slightly sunk into the ball below
                     b.node.isHidden = under.node.isHidden
                 }
-            } else if let p = b.pile, p === ground, isOpenBelow(b.x) {
-                b.drop(vel: .zero)                 // no ground here (another screen is below): fall through
-            } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
-                land(b, on: d)                     // hidden behind the Dock: hop up onto it where you can see it
-                b.layout()
             } else if let p = b.pile {
                 if let c = p.col(at: b.x) {
                     b.node.isHidden = p.occ[c]     // hidden behind a window in front
@@ -3472,11 +3454,11 @@ final class SnowScene: SKScene {
             }
             if gone {
                 b.node.removeFromParent()
-                if let k = balls.firstIndex(where: { $0 === b }) { balls.remove(at: k) }
+                balls.remove(at: i)
             } else {
                 b.layout()
             }
-            i = min(i, balls.count) - 1
+            i -= 1
         }
     }
 
@@ -3492,10 +3474,8 @@ final class SnowScene: SKScene {
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
         }
-        // Anything that would end up on the ground behind the Dock lands on top of the Dock instead
-        if let d = dockPile, behindDock(x), let c = d.col(at: x), bottom < d.surface(c) { return d }
         // The ground catches everything that reaches the bottom, even where a window covers it
-        if let g = ground, !isOpenBelow(x), let c = g.col(at: x), bottom < g.surface(c) { return g }
+        if let g = ground, let c = g.col(at: x), bottom < g.surface(c) { return g }
         return nil
     }
 
@@ -3608,135 +3588,9 @@ final class SnowScene: SKScene {
 
         computeOcclusion()
         updateLights()
-        meltAcc += dt
-        if meltAcc >= 0.5 {                  // melting is slow, so twice a second is plenty
-            meltSnow(meltAcc)
-            meltAcc = 0
-        }
-        driftFromBehindDock(dt)
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
-    }
-
-    // MARK: Melting, the Dock, gusts
-
-    /// Is this x on the ground hidden behind the Dock?
-    var meltAcc: CGFloat = 0
-
-    /// Stretches of the bottom edge (local x) where another screen sits right below this one. There is no
-    /// ground there: snow falls through, and snowballs and snowmen drop down onto the screen below.
-    var openBelow: [ClosedRange<CGFloat>] = []
-    /// Hands a falling snowball or snowman to the screen below: global x, velocity, ball sizes bottom to top, snowman look
-    var passDown: ((CGFloat, CGVector, [CGFloat], (face: Int, outfit: Int)?) -> Bool)?
-
-    func isOpenBelow(_ x: CGFloat) -> Bool { openBelow.contains { $0.contains(x) } }
-
-    /// A snowball or snowman falling in from the screen above, at local x
-    func dropIn(x: CGFloat, vel: CGVector, radii: [CGFloat], look: (face: Int, outfit: Int)?) {
-        guard let bt = ballTex, let st = speckTex, !radii.isEmpty else { return }
-        var built: [Snowball] = []
-        for (i, rr) in radii.enumerated() {
-            let b = Snowball(body: bt, specks: st)
-            b.r = rr
-            b.x = min(max(x, rr), size.width - rr)
-            if let below = built.last {
-                b.below = below
-                b.y = below.y + below.r + rr * 0.82
-            } else {
-                b.y = size.height + rr + 4             // just above the top of this screen
-            }
-            b.node.zPosition = (radii.count > 1 ? 8 : 6.5) + CGFloat(i) * 0.3
-            b.layout()
-            world.addChild(b.node)
-            balls.append(b)
-            built.append(b)
-        }
-        if let l = look, built.count >= 3 {
-            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
-            built[0].carried = true                    // falls as one piece
-        }
-        built[0].drop(vel: CGVector(dx: vel.dx, dy: min(vel.dy, -60)))
-        trimBalls()
-    }
-
-    func behindDock(_ x: CGFloat) -> Bool {
-        guard let r = dockRect else { return false }
-        return x > r.minX && x < r.maxX
-    }
-
-    /// Snow slowly melts everywhere, a little faster where it's deep, so it never builds up forever
-    func meltSnow(_ dt: CGFloat) {
-        var all = Array(piles.values)
-        if let d = dockPile { all.append(d) }
-        if let g = ground { all.append(g) }
-        for p in all {
-            var changed = false
-            for c in 0..<p.count where p.h[c] > 0 {
-                p.h[c] = max(0, p.h[c] - dt * (Cfg.meltRate + p.h[c] * 0.0015))
-                changed = true
-            }
-            if changed { p.dirty = true }
-        }
-    }
-
-    /// Snow on the ground behind the Dock slides out sideways, toward the nearer end of the Dock,
-    /// until it comes out where you can reach it
-    func driftFromBehindDock(_ dt: CGFloat) {
-        guard let g = ground, let r = dockRect, let lo = g.col(at: max(0, r.minX + 1)),
-              let hi = g.col(at: min(size.width - 1, r.maxX - 1)), lo < hi else { return }
-        let mid = (lo + hi) / 2
-        let k = min(1, Cfg.dockDrift * dt)
-        var moved = false
-        // Left half moves left (starting at the end, so snow moves one column per step), right half moves right
-        for c in lo...mid where g.h[c] > 0.01 { moved = shift(g, from: c, to: c - 1, k) || moved }
-        for c in stride(from: hi, through: mid + 1, by: -1) where g.h[c] > 0.01 { moved = shift(g, from: c, to: c + 1, k) || moved }
-        if moved { g.dirty = true }
-    }
-
-    private func shift(_ g: Pile, from c: Int, to n: Int, _ k: CGFloat) -> Bool {
-        let a = g.h[c] * k
-        g.h[c] -= a
-        guard n >= 0, n < g.count, !g.occ[n] else { return true }     // off the screen or under a window: it's gone
-        g.h[n] = min(g.caps[n], g.h[n] + a)
-        return true
-    }
-
-    /// A gust of wind blows all the loose snow and snowballs off the screen (snowmen hold on tight)
-    func blowAway() {
-        let dir: CGFloat = Bool.random() ? 1 : -1
-        var all = Array(piles.values)
-        if let d = dockPile { all.append(d) }
-        if let g = ground { all.append(g) }
-        var budget = 500
-        for p in all {
-            for c in stride(from: 0, to: p.count, by: 3) where p.h[c] > 1 && budget > 0 {
-                budget -= 1
-                let f = obtain()
-                f.isClump = true
-                f.blown = true
-                f.inFront = true
-                f.size = rnd(2.5, 5)
-                f.vel = CGVector(dx: dir * rnd(700, 1400), dy: rnd(250, 700))
-                f.node.alpha = 0.95
-                f.node.size = CGSize(width: f.size * 2.2, height: f.size * 2.2)
-                f.node.zPosition = 6
-                f.node.position = CGPoint(x: p.colX(c), y: p.topY + rnd(0, p.h[c]))
-            }
-            p.clear()
-            p.redraw()
-        }
-        for b in balls where !b.falling && !b.dragging && b.below == nil && above(b) == nil && b.decor == nil {
-            b.drop(vel: CGVector(dx: dir * rnd(900, 1500), dy: rnd(200, 500)))   // whoosh, off the screen
-        }
-    }
-
-    /// Wipe away just the snow on the ground behind the Dock
-    func clearBehindDock() {
-        guard let g = ground, let r = dockRect else { return }
-        for c in 0..<g.count where g.colX(c) > r.minX - 6 && g.colX(c) < r.maxX + 6 { g.h[c] = 0 }
-        g.dirty = true
-        g.redraw()
     }
 
     func updateDock() {
@@ -3812,7 +3666,7 @@ final class SnowScene: SKScene {
         if let g = ground {
             for c in 0..<g.count {
                 let pt = CGPoint(x: g.colX(c), y: 1)
-                var o = isOpenBelow(pt.x)              // another screen below: no ground here
+                var o = false
                 for item in order where item.rect.contains(pt) { o = true; break }
                 if o != g.occ[c] {
                     g.occ[c] = o
@@ -3851,7 +3705,7 @@ final class SnowScene: SKScene {
                 buryElf(e, 0.035)
                 gone = true
             }
-            if !gone && p.y < prevY && !f.blown {
+            if !gone && p.y < prevY {
                 // The Dock is always in front of every window
                 if !gone, let d = dockPile, let c = d.col(at: p.x),
                    !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
@@ -3874,10 +3728,8 @@ final class SnowScene: SKScene {
                     }
                 } }
                 // Finally the bottom of the screen
-                // Finally the bottom of the screen (snow that falls behind the Dock just disappears,
-                // so nothing piles up where you can't reach it)
                 if !gone, let g = ground, let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if !g.occ[c] && !behindDock(g.colX(c)) { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                    if !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
                     gone = true
                 }
             }
@@ -3888,7 +3740,6 @@ final class SnowScene: SKScene {
                 }
                 if p.y < -20 { gone = true }
                 if f.isClump && (p.x < -80 || p.x > size.width + 80) { gone = true }
-                if f.blown && p.y > size.height + 80 { gone = true }
             }
 
             if gone {
@@ -4140,21 +3991,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.screen = screen
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
-            // Where another screen sits right below this one, the bottom edge is open
-            let f = screen.frame
-            scene.openBelow = NSScreen.screens.compactMap { o in
-                guard o != screen, abs(o.frame.maxY - f.minY) < 2 else { return nil }
-                let lo = max(f.minX, o.frame.minX), hi = min(f.maxX, o.frame.maxX)
-                return hi > lo ? (lo - f.minX)...(hi - f.minX) : nil
-            }
-            scene.passDown = { [weak self] gx, vel, radii, look in
-                guard let self, let below = self.scenes.first(where: { s in
-                    guard let fr = s.screen?.frame else { return false }
-                    return abs(fr.maxY - f.minY) < 2 && gx >= fr.minX && gx <= fr.maxX
-                }) else { return false }
-                below.dropIn(x: gx - below.origin.x, vel: vel, radii: radii, look: look)
-                return true
-            }
             scene.isPaused = userPaused
             view.presentScene(scene)
             window.contentView = view
@@ -4375,14 +4211,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         clear.target = self
         menu.addItem(clear)
 
-        let dockClear = NSMenuItem(title: "Clear Snow Behind Dock", action: #selector(clearDock), keyEquivalent: "")
-        dockClear.target = self
-        menu.addItem(dockClear)
-
-        let gust = NSMenuItem(title: "Blow Snow Away 🌬️", action: #selector(blowSnow), keyEquivalent: "b")
-        gust.target = self
-        menu.addItem(gust)
-
         let guide = NSMenuItem(title: "How to Play ❔", action: #selector(showGuide), keyEquivalent: "")
         guide.target = self
         menu.addItem(guide)
@@ -4411,8 +4239,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func clearSnow() { for s in scenes { s.clearAll() } }
-    @objc func clearDock() { for s in scenes { s.clearBehindDock() } }
-    @objc func blowSnow() { for s in scenes { s.blowAway() } }
 
     /// A small how-to-play note: the app has no window or Dock icon, so this is where people learn the tricks
     @objc func showGuide() {
@@ -4428,7 +4254,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🧤  Move a snowman: drag any part of it (hold ⌥ Option to take it apart)
         🧝  Meet the elf: he keeps the snow away from the clock. Poke him, or bury him in snow!
         🪟  Make snow fly: drag a window
-        🌬️  Too much snow? ❄︎ menu → Blow Snow Away (snowmen stay). Snow also melts slowly on its own
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
