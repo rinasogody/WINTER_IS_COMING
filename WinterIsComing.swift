@@ -449,7 +449,7 @@ func makeBoomWAV() -> Data {
 
 // MARK: - Snow guns
 
-/// A gun sculpted out of packed snow, drawn facing right with the ground at y = 0. Points are in the image's own
+/// A cute cartoon gun made of snow, drawn facing right with the ground at y = 0. Points are in the image's own
 /// coordinates (points, bottom-left origin): where the ammo sits, where shots leave and where the fuse is.
 struct SnowGunArt {
     let image: NSImage
@@ -461,163 +461,88 @@ struct SnowGunArt {
 func makeSnowGunArt(cannon: Bool, width W: CGFloat) -> SnowGunArt {
     let uw: CGFloat = 300, uh: CGFloat = cannon ? 220 : 170       // design units
     let u = W / uw, H = uh * u
-    let barrelT = CGAffineTransform(translationX: 165, y: 105).rotated(by: .pi * 25 / 180)
-    let seat = cannon ? CGPoint(x: 49, y: 41) : CGPoint(x: 105, y: 133)
-    let muzzle = cannon ? CGPoint(x: 120, y: 0).applying(barrelT) : CGPoint(x: 296, y: 83)
-    let fuse = cannon ? CGPoint(x: -48, y: 34).applying(barrelT) : .zero
+    let barrelT = CGAffineTransform(translationX: 160, y: 118).rotated(by: .pi * 25 / 180)
+    let seat = cannon ? CGPoint(x: 48, y: 44) : CGPoint(x: 110, y: 132)
+    let muzzle = cannon ? CGPoint(x: 122, y: 0).applying(barrelT) : CGPoint(x: 276, y: 85)
+    let fuse = cannon ? CGPoint(x: -40, y: 40).applying(barrelT) : .zero
     let img = NSImage(size: NSSize(width: W, height: H), flipped: false) { _ in
         guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
         ctx.scaleBy(x: u, y: u)
-        let space = CGColorSpaceCreateDeviceRGB()
-        let grad = CGGradient(colorsSpace: space, colors: [
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
             CGColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1),
-            CGColor(red: 0.95, green: 0.97, blue: 1.00, alpha: 1),
-            CGColor(red: 0.79, green: 0.84, blue: 0.92, alpha: 1),
-        ] as CFArray, locations: [0, 0.55, 1])!
-        let deep = CGColor(red: 0.52, green: 0.60, blue: 0.74, alpha: 0.85)
+            CGColor(red: 0.97, green: 0.98, blue: 1.00, alpha: 1),
+            CGColor(red: 0.84, green: 0.88, blue: 0.95, alpha: 1),
+        ] as CFArray, locations: [0, 0.6, 1])!
+        let outline = CGColor(red: 0.55, green: 0.62, blue: 0.76, alpha: 1)
 
-        /// One chiselled block of packed snow: shaded body, carved facets, grain, a bright bevel on the lit edges and a soft rim
-        func ice(_ p: CGPath, facets: Int = 5) {
+        /// One chunky, rounded piece of snow: soft shading, a shiny highlight and a thick cartoon outline
+        func snow(_ p: CGPath, tint: CGFloat = 0) {
             let bb = p.boundingBox
             ctx.saveGState()
             ctx.addPath(p); ctx.clip()
             ctx.drawLinearGradient(grad, start: CGPoint(x: bb.minX, y: bb.maxY), end: CGPoint(x: bb.maxX, y: bb.minY),
                                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
-            for _ in 0..<facets {                                  // flat facets left by the chisel
-                let a = CGPoint(x: rnd(bb.minX, bb.maxX), y: rnd(bb.minY, bb.maxY))
-                let tri = CGMutablePath()
-                tri.move(to: a)
-                tri.addLine(to: CGPoint(x: a.x + rnd(-1, 1) * bb.width * 0.6, y: a.y + rnd(-1, 1) * bb.height * 0.6))
-                tri.addLine(to: CGPoint(x: a.x + rnd(-1, 1) * bb.width * 0.6, y: a.y + rnd(-1, 1) * bb.height * 0.6))
-                tri.closeSubpath()
-                ctx.addPath(tri)
-                ctx.setFillColor(Bool.random() ? CGColor(red: 1, green: 1, blue: 1, alpha: rnd(0.2, 0.45))
-                                               : CGColor(red: 0.55, green: 0.63, blue: 0.78, alpha: rnd(0.06, 0.14)))
-                ctx.fillPath()
-                ctx.addPath(tri)
-                ctx.setStrokeColor(CGColor(red: 0.62, green: 0.69, blue: 0.82, alpha: 0.22))
-                ctx.setLineWidth(0.6)
-                ctx.strokePath()
-            }
-            for _ in 0..<Int(bb.width * bb.height / 40) {           // snow grain
-                let g = rnd(0.35, 0.9)
-                ctx.setFillColor(CGColor(red: 0.58, green: 0.66, blue: 0.80, alpha: rnd(0.2, 0.45)))
-                ctx.fillEllipse(in: CGRect(x: rnd(bb.minX, bb.maxX) - g, y: rnd(bb.minY, bb.maxY) - g, width: g * 2, height: g * 2))
-            }
-            for (dx, dy, c) in [(1.4, -1.4, CGColor(red: 1, green: 1, blue: 1, alpha: 1)),          // lit bevel (top-left)
-                                (-1.4, 1.4, CGColor(red: 0.6, green: 0.67, blue: 0.8, alpha: 0.55))] as [(CGFloat, CGFloat, CGColor)] {
-                ctx.saveGState()
-                ctx.translateBy(x: dx, y: dy)
-                ctx.addPath(p)
-                ctx.setStrokeColor(c)
-                ctx.setLineWidth(2.2)
-                ctx.strokePath()
-                ctx.restoreGState()
-            }
+            if tint > 0 { ctx.setFillColor(CGColor(red: 0.45, green: 0.52, blue: 0.66, alpha: tint)); ctx.fill(bb) }
+            ctx.translateBy(x: 3, y: -3)                              // highlight along the top-left edge
+            ctx.addPath(p); ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95)); ctx.setLineWidth(4); ctx.strokePath()
             ctx.restoreGState()
-            ctx.addPath(p)
-            ctx.setStrokeColor(deep)
-            ctx.setLineWidth(1.1)
-            ctx.strokePath()
+            ctx.addPath(p); ctx.setStrokeColor(outline); ctx.setLineWidth(3); ctx.setLineJoin(.round); ctx.strokePath()
         }
-        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, cut c: CGFloat = 0) -> CGPath {
-            guard c > 0 else { return CGPath(rect: CGRect(x: x, y: y, width: w, height: h), transform: nil) }
-            let p = CGMutablePath()                                // chamfered corners, like cut stone
-            p.addLines(between: [CGPoint(x: x + c, y: y), CGPoint(x: x + w - c, y: y), CGPoint(x: x + w, y: y + c),
-                                 CGPoint(x: x + w, y: y + h - c), CGPoint(x: x + w - c, y: y + h), CGPoint(x: x + c, y: y + h),
-                                 CGPoint(x: x, y: y + h - c), CGPoint(x: x, y: y + c)])
-            p.closeSubpath()
-            return p
+        func round(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat, _ t: CGAffineTransform = .identity) -> CGPath {
+            withUnsafePointer(to: t) { CGPath(roundedRect: CGRect(x: x, y: y, width: w, height: h), cornerWidth: min(r, w / 2), cornerHeight: min(r, h / 2), transform: $0) }
         }
-        func poly(_ pts: [CGPoint], _ t: CGAffineTransform = .identity) -> CGPath {
-            let p = CGMutablePath()
-            p.addLines(between: pts, transform: t)
-            p.closeSubpath()
-            return p
+        func circle(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat) -> CGPath { CGPath(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2), transform: nil) }
+        /// A happy little face: shiny dot eyes, rosy cheeks and a smile
+        func face(_ x: CGFloat, _ y: CGFloat, _ s: CGFloat) {
+            ctx.setFillColor(CGColor(red: 1.0, green: 0.55, blue: 0.62, alpha: 0.45))
+            for dx in [-1, 1] as [CGFloat] { ctx.fillEllipse(in: CGRect(x: x + dx * 17 * s - 6 * s, y: y - 9 * s, width: 12 * s, height: 7 * s)) }
+            for dx in [-1, 1] as [CGFloat] {
+                ctx.setFillColor(CGColor(red: 0.16, green: 0.20, blue: 0.32, alpha: 1))
+                ctx.fillEllipse(in: CGRect(x: x + dx * 11 * s - 4 * s, y: y - 4 * s, width: 8 * s, height: 9 * s))
+                ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+                ctx.fillEllipse(in: CGRect(x: x + dx * 11 * s - 2 * s, y: y + 1 * s, width: 3 * s, height: 3 * s))
+            }
+            let m = CGMutablePath()
+            m.addArc(center: CGPoint(x: x, y: y - 6 * s), radius: 5 * s, startAngle: .pi * 1.15, endAngle: .pi * 1.85, clockwise: false)
+            ctx.addPath(m); ctx.setStrokeColor(CGColor(red: 0.16, green: 0.20, blue: 0.32, alpha: 1)); ctx.setLineWidth(2 * s); ctx.setLineCap(.round); ctx.strokePath()
         }
-        func slot(_ p: CGPath) {                                    // a groove carved into the snow
-            ctx.addPath(p)
-            ctx.setFillColor(CGColor(red: 0.55, green: 0.62, blue: 0.76, alpha: 0.7))
-            ctx.fillPath()
-            ctx.saveGState(); ctx.translateBy(x: 0.8, y: -0.8)
-            ctx.addPath(p); ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.6)); ctx.setLineWidth(0.8); ctx.strokePath()
-            ctx.restoreGState()
-        }
-        func glint(_ x: CGFloat, _ y: CGFloat, _ s: CGFloat) {      // a little sparkle on the snow
-            let p = CGMutablePath()
-            p.move(to: CGPoint(x: x - s, y: y)); p.addLine(to: CGPoint(x: x + s, y: y))
-            p.move(to: CGPoint(x: x, y: y - s)); p.addLine(to: CGPoint(x: x, y: y + s))
-            ctx.addPath(p); ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95)); ctx.setLineWidth(1); ctx.strokePath()
-            ctx.fillEllipse(in: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4))
-        }
-        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
 
         if !cannon {
-            // Tripod (the far leg first)
-            ice(poly([CGPoint(x: 104, y: 58), CGPoint(x: 112, y: 58), CGPoint(x: 114, y: 0), CGPoint(x: 106, y: 0)]), facets: 2)
-            ice(poly([CGPoint(x: 92, y: 60), CGPoint(x: 101, y: 56), CGPoint(x: 46, y: 0), CGPoint(x: 34, y: 0)]), facets: 3)
-            ice(poly([CGPoint(x: 120, y: 56), CGPoint(x: 129, y: 60), CGPoint(x: 186, y: 0), CGPoint(x: 174, y: 0)]), facets: 3)
-            ice(rect(28, 0, 22, 5, cut: 2), facets: 1); ice(rect(170, 0, 22, 5, cut: 2), facets: 1); ice(rect(101, 0, 18, 4, cut: 1.5), facets: 1)
-            ice(rect(86, 50, 50, 16, cut: 4), facets: 3)                                   // cradle
-            // Spade grips and thumb trigger at the back
-            ice(rect(40, 64, 9, 40, cut: 3), facets: 2)
-            ice(rect(36, 98, 28, 8, cut: 3), facets: 1)
-            ice(rect(36, 62, 28, 7, cut: 3), facets: 1)
-            ice(rect(52, 79, 10, 9, cut: 2), facets: 1)
-            // Receiver, feed cover, sights
-            ice(rect(60, 60, 92, 46, cut: 7), facets: 7)
-            slot(rect(72, 70, 50, 4, cut: 2)); slot(rect(72, 80, 34, 3, cut: 1.5))
-            ice(rect(118, 66, 12, 10, cut: 2), facets: 1)                                  // charging handle
-            ice(rect(66, 104, 80, 11, cut: 4), facets: 3)
-            ice(poly([CGPoint(x: 138, y: 114), CGPoint(x: 146, y: 114), CGPoint(x: 145, y: 127), CGPoint(x: 140, y: 127)]), facets: 1)
-            // Barrel jacket with cooling slots, barrel, flash hider, front sight
-            ice(rect(150, 70, 102, 26, cut: 6), facets: 6)
-            for i in 0..<7 { slot(rect(160 + CGFloat(i) * 12.5, 76, 6, 14, cut: 3)) }
-            ice(rect(252, 77, 30, 12, cut: 3), facets: 2)
-            ice(rect(280, 72, 16, 22, cut: 4), facets: 2)
-            slot(rect(284, 76, 8, 3, cut: 1)); slot(rect(284, 87, 8, 3, cut: 1))
-            ice(poly([CGPoint(x: 238, y: 95), CGPoint(x: 245, y: 95), CGPoint(x: 244, y: 108), CGPoint(x: 239, y: 108)]), facets: 1)
-            // The magazine hopper on top, where the snowballs go
-            ice(poly([CGPoint(x: 80, y: 114), CGPoint(x: 130, y: 114), CGPoint(x: 140, y: 133), CGPoint(x: 70, y: 133)]), facets: 4)
-            slot(rect(82, 122, 46, 3, cut: 1.5))
-            glint(96, 102, 4); glint(205, 93, 5); glint(132, 130, 3.5); glint(70, 100, 3)
+            // Two stubby tripod legs
+            let legL = CGAffineTransform(translationX: 96, y: 56).rotated(by: -2.45)
+            let legR = CGAffineTransform(translationX: 132, y: 56).rotated(by: -0.7)
+            snow(round(0, -7, 62, 14, 7, legL)); snow(round(0, -7, 62, 14, 7, legR))
+            snow(circle(52, 12, 11)); snow(circle(178, 12, 11))
+            snow(round(34, 70, 30, 32, 12))                               // handle at the back
+            snow(round(158, 72, 96, 28, 14))                              // barrel
+            snow(round(244, 64, 32, 44, 14))                              // muzzle
+            snow(round(80, 108, 60, 26, 10))                              // the hopper the snowballs sit in
+            snow(round(56, 50, 110, 70, 28))                              // chubby body
+            face(111, 86, 1.2)
         } else {
-            // A plain car wheel under the carriage (behind it, clear of the barrel): slightly darker tyre, flat rim
-            let hub = CGPoint(x: 165, y: 38)
-            func disc(_ r: CGFloat) -> CGPath { CGPath(ellipseIn: CGRect(x: hub.x - r, y: hub.y - r, width: r * 2, height: r * 2), transform: nil) }
-            ice(disc(38), facets: 2)
-            ctx.addPath(disc(38)); ctx.setFillColor(CGColor(red: 0.45, green: 0.52, blue: 0.64, alpha: 0.2)); ctx.fillPath()
-            ice(disc(25), facets: 1)
-            ice(disc(6), facets: 0)                              // centre cap
-            // Trail of the carriage, reaching back to the ground
-            ice(poly([CGPoint(x: 42, y: 0), CGPoint(x: 66, y: 0), CGPoint(x: 140, y: 80), CGPoint(x: 136, y: 96), CGPoint(x: 122, y: 96)]), facets: 4)
-            ice(poly([CGPoint(x: 126, y: 77), CGPoint(x: 202, y: 77), CGPoint(x: 198, y: 100), CGPoint(x: 132, y: 110)]), facets: 4)   // cheek, resting on the wheel
-            // Barrel: cascabel knob, tapered body with reinforcing bands and a swelled muzzle, aimed 25° up
+            let hub = CGPoint(x: 150, y: 40)
+            snow(circle(hub.x, hub.y, 40), tint: 0.12)                    // plain wheel: tyre, rim, cap
+            snow(circle(hub.x, hub.y, 26))
+            snow(circle(hub.x, hub.y, 8))
+            snow(round(0, -9, 70, 18, 9, CGAffineTransform(translationX: 64, y: 22).rotated(by: 0.72)))   // trail to the crate
+            snow(round(98, 74, 104, 40, 18))                              // carriage, resting on the wheel
+            // A fat, rounded barrel aimed up, with a knob at the back, a fuse and a big muzzle
             let t = barrelT
-            ice(CGPath(ellipseIn: CGRect(x: -86, y: -9, width: 18, height: 18), transform: [t]), facets: 1)
-            ice(poly([CGPoint(x: -72, y: -5), CGPoint(x: -60, y: -6), CGPoint(x: -60, y: 6), CGPoint(x: -72, y: 5)], t), facets: 1)
-            ice(poly([CGPoint(x: -62, y: -21), CGPoint(x: 108, y: -13), CGPoint(x: 108, y: 13), CGPoint(x: -62, y: 21)], t), facets: 8)
-            for x in [-48, -10, 30, 70] as [CGFloat] {
-                let h = 21 - (x + 62) / 170 * 8 + 2.5
-                ice(poly([CGPoint(x: x, y: -h), CGPoint(x: x + 7, y: -h), CGPoint(x: x + 7, y: h), CGPoint(x: x, y: h)], t), facets: 1)
-            }
-            ice(poly([CGPoint(x: 100, y: -17), CGPoint(x: 120, y: -16), CGPoint(x: 120, y: 16), CGPoint(x: 100, y: 17)], t), facets: 2)
-            slot(poly([CGPoint(x: 118, y: -7), CGPoint(x: 121, y: -7), CGPoint(x: 121, y: 7), CGPoint(x: 118, y: 7)], t))   // the bore
-            ice(poly([CGPoint(x: -52, y: 20), CGPoint(x: -44, y: 20), CGPoint(x: -44, y: 26), CGPoint(x: -52, y: 26)], t), facets: 1)  // vent
-            // Fuse (string, so not ice)
-            let f0 = CGPoint(x: -48, y: 25).applying(t)
-            let fp = CGMutablePath(); fp.move(to: f0); fp.addQuadCurve(to: fuse, control: CGPoint(x: f0.x + 7, y: f0.y + 6))
-            ctx.addPath(fp); ctx.setStrokeColor(CGColor(red: 0.35, green: 0.25, blue: 0.15, alpha: 1)); ctx.setLineWidth(2); ctx.strokePath()
-            // The ammo crate behind the cannon, where the snowballs go
-            ice(rect(20, 0, 58, 41, cut: 3), facets: 4)
-            for y in [13, 27] as [CGFloat] { slot(rect(22, y, 54, 1.6)) }
-            ice(rect(17, 37, 64, 5, cut: 2), facets: 1)
-            glint(140, 140, 5); glint(120, 105, 4); glint(205, 72, 3.5); glint(30, 34, 3)
+            snow(CGPath(ellipseIn: CGRect(x: -78, y: -13, width: 26, height: 26), transform: withUnsafePointer(to: t) { $0 }))
+            snow(round(-62, -27, 168, 54, 27, t))
+            snow(round(94, -33, 30, 66, 14, t))
+            let f0 = CGPoint(x: -28, y: 26).applying(t)
+            let fp = CGMutablePath(); fp.move(to: f0); fp.addQuadCurve(to: fuse, control: CGPoint(x: f0.x + 10, y: f0.y + 10))
+            ctx.addPath(fp); ctx.setStrokeColor(CGColor(red: 0.45, green: 0.32, blue: 0.2, alpha: 1)); ctx.setLineWidth(3); ctx.setLineCap(.round); ctx.strokePath()
+            let fc = CGPoint(x: 18, y: -4).applying(t)
+            face(fc.x, fc.y, 1.1)
+            snow(round(16, 0, 64, 44, 12))                                // the snowball crate
+            ctx.addPath(round(22, 18, 52, 4, 2)); ctx.setFillColor(CGColor(red: 0.62, green: 0.69, blue: 0.82, alpha: 0.7)); ctx.fillPath()
         }
         return true
     }
     return SnowGunArt(image: img, seat: CGPoint(x: seat.x * u, y: seat.y * u),
-                     muzzle: CGPoint(x: muzzle.x * u, y: muzzle.y * u), fuse: CGPoint(x: fuse.x * u, y: fuse.y * u))
+                      muzzle: CGPoint(x: muzzle.x * u, y: muzzle.y * u), fuse: CGPoint(x: fuse.x * u, y: fuse.y * u))
 }
 
 /// A machine gun or cannon sculpted from snow, standing on a snow surface. Snowballs stacked on it are its ammo.
