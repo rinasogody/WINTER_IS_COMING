@@ -246,6 +246,7 @@ let layers: [Layer] = [
     var vel = CGVector.zero
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
     var look: (face: Int, outfit: Int)?   // on a snowman's head: which face and outfit it wears
+    var name: String?                     // on a snowman's head: its name
     var carried = false          // bottom ball of a whole snowman that is being carried or falling in one piece
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
@@ -2970,6 +2971,10 @@ final class SnowScene: SKScene {
         if isSnowman(base(of: grabbed)) && !takeApart {
             // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
             b = base(of: grabbed)
+            if let head = stack(from: b).last, Int.random(in: 0..<3) == 0 {
+                let who = head.name.map { "\($0): " } ?? ""
+                snowmanSay(head, [who + SnowScene.pickedUpLines.randomElement()!])
+            }
             b.carried = true
             b.pile = nil
             b.dragging = true
@@ -3112,7 +3117,116 @@ final class SnowScene: SKScene {
         SnowmanLook.body(outfit, on: bd, B: body.r)
         body.node.addChild(bd)
         body.decor = bd
+
+        // A brand-new snowman (not one arriving from a friend or another screen) gets a name and says hello
+        if lookFace == nil {
+            let name = SnowScene.newSnowmanName()
+            head.name = name
+            let hello = SnowScene.greetings.randomElement()!.replacingOccurrences(of: "{n}", with: name)
+            snowmanSay(head, [hello, SnowScene.facts.randomElement()!])
+        }
     }
+
+    // MARK: Snowman names and chatter
+
+    /// Names already given out (on every screen), so no two snowmen share one
+    @MainActor static var usedNames: Set<String> = []
+
+    static let names = [
+        "Flurry", "Pebble", "Nimbus", "Biscuit", "Sleet", "Juniper", "Marshmallow", "Tundra", "Clover", "Mochi",
+        "Pippin", "Waffles", "Crumble", "Twinkle", "Snowdrop", "Puddle", "Noodle", "Bramble", "Cocoa", "Gumdrop",
+        "Icicle", "Hazel", "Sprout", "Button", "Pickle", "Maple", "Dumpling", "Popcorn", "Sherbet", "Blizzard",
+        "Glacier", "Barnaby", "Winifred", "Mabel", "Otis", "Rupert", "Agnes", "Gus", "Doris", "Nigel",
+        "Bartholomew", "Penelope", "Ferdinand", "Clementine", "Archibald", "Tilly", "Wendell", "Hortense",
+        "Percival", "Eugene", "Beatrix", "Cuthbert", "Ludwig", "Gertrude", "Mortimer", "Sir Chillington",
+        "Lady Frostina", "Professor Slush", "Captain Flake", "Duchess Powder", "Baron von Brrr", "Little Lumpy",
+        "Big Steve", "Snowbert", "Coldilocks", "Frostopher", "Chilly Willy", "Arctic Annie", "Yeti Betty", "Crispin",
+    ]
+
+    /// A name no other snowman has yet (when they're all taken: "Pebble the 2nd", and so on)
+    static func newSnowmanName() -> String {
+        if let n = names.filter({ !usedNames.contains($0) }).randomElement() {
+            usedNames.insert(n)
+            return n
+        }
+        var k = 2
+        while true {
+            for n in names.shuffled() {
+                let suffix = k == 2 ? "2nd" : k == 3 ? "3rd" : "\(k)th"
+                let candidate = "\(n) the \(suffix)"
+                if !usedNames.contains(candidate) { usedNames.insert(candidate); return candidate }
+            }
+            k += 1
+        }
+    }
+
+    static let greetings = [
+        "Hi! I'm {n}!", "Hello! My name is {n}.", "{n}, at your service!", "Ta-da! I'm {n}!",
+        "Pleased to meet you, I'm {n}.", "Call me {n}. Brrr!", "I'm {n}, and I love it here!",
+        "Hello world, {n} here!", "Behold! The magnificent {n}!", "Oh hi! I'm {n}. Got a carrot?",
+        "*waves* I'm {n}!", "Finally! I'm {n}. Nice to meet you!", "Good day! {n} is the name.",
+    ]
+
+    static let facts = [
+        "I love cold cocoa.", "Favourite season? Take a guess.", "Please keep me away from the heater.",
+        "I'm 97% snow and 3% attitude.", "I was born just now. So exciting!", "Is that a carrot in your pocket?",
+        "My dream is to live in a snow globe.", "I've never been to the beach.", "I collect snowflakes. No two alike!",
+        "Don't tell the sun I'm here.", "I'm a little stiff. It's the cold.", "Wanna build a snowman? Oh wait…",
+        "I think I left my nose somewhere…", "This outfit? Just something I threw on.", "I'm cooler than I look.",
+        "Who are all these other snowmen?", "Hug me. Carefully.", "I'd wave, but my arms are sticks.",
+    ]
+
+    /// Speech bubbles over a snowman's head, one after another (each stays a couple of seconds).
+    /// They hang on the head, so they come along if you pick the snowman up.
+    func snowmanSay(_ head: Snowball, _ lines: [String]) {
+        head.node.childNode(withName: "talk")?.removeFromParent()
+        let talk = SKNode()
+        talk.name = "talk"
+        talk.zPosition = 3
+        head.node.addChild(talk)
+        let R = head.r
+        let step: TimeInterval = 2.6
+        for (k, text) in lines.enumerated() {
+            let label = SKLabelNode(text: text)
+            label.fontName = "Helvetica-Bold"
+            label.fontSize = 10
+            label.fontColor = SnowmanLook.rgb(0.15, 0.2, 0.3)
+            label.verticalAlignmentMode = .center
+            let w = label.frame.width + 12, h: CGFloat = 17
+            let bubble = SKShapeNode(rect: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), cornerRadius: 7)
+            bubble.fillColor = SnowmanLook.rgb(1, 1, 1, 0.96)
+            bubble.strokeColor = SnowmanLook.rgb(0.6, 0.7, 0.85)
+            bubble.lineWidth = 0.8
+            bubble.addChild(label)
+            // Above the hat if there's room under the menu bar, otherwise beside the head
+            var pos = CGPoint(x: 0, y: R * 2.1 + 12)
+            var tail = [CGPoint(x: -3, y: -h / 2 + 0.5), CGPoint(x: 3, y: -h / 2 + 0.5), CGPoint(x: -2, y: -h / 2 - 6)]
+            if head.y + pos.y + h / 2 > menuBottom - 4 {
+                let side: CGFloat = head.x + R + w + 16 > size.width ? -1 : 1
+                pos = CGPoint(x: side * (R + w / 2 + 12), y: 0)
+                let edge = -side * w / 2
+                tail = [CGPoint(x: edge + side * 0.5, y: -3), CGPoint(x: edge + side * 0.5, y: 3), CGPoint(x: edge - side * 7, y: -1)]
+            }
+            // never off the side of the screen
+            pos.x = max(w / 2 + 4 - head.x, min(size.width - w / 2 - 4 - head.x, pos.x))
+            let t = SnowmanLook.fill(bubble, SnowmanLook.poly(tail), SnowmanLook.rgb(1, 1, 1, 0.96))
+            t.zPosition = -0.01
+            bubble.position = pos
+            bubble.alpha = 0
+            bubble.setScale(0.3)
+            talk.addChild(bubble)
+            bubble.run(.sequence([
+                .wait(forDuration: 0.25 + Double(k) * step),
+                .group([.fadeIn(withDuration: 0.12), .scale(to: 1, duration: 0.12)]),
+                .wait(forDuration: step - 0.45),
+                .fadeOut(withDuration: 0.3),
+                .removeFromParent(),
+            ]))
+        }
+        talk.run(.sequence([.wait(forDuration: 0.4 + Double(lines.count) * step), .removeFromParent()]))
+    }
+
+    static let pickedUpLines = ["Wheee!", "Careful!", "Where are we going?", "I can fly!", "Put me down!", "Ooh, a ride!"]
 
     // MARK: Snowball fights
 
