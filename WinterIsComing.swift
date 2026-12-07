@@ -52,6 +52,9 @@ enum Cfg {
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
     static let splatMaxHeight: CGFloat = 0.7 // …and a max-size one covers this share of the screen's height
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
+    static let gunMinRadius: CGFloat = 10    // snowballs smaller than this don't count towards a gun's shape
+    static let cannonBallRadius: CGFloat = ballMaxRadius * 1.5   // the cannon fires balls bigger than you can roll
+    static let fuseTime: CGFloat = 1         // seconds the cannon's fuse burns before it fires
 }
 
 // MARK: - Find the Dock (needs Accessibility permission)
@@ -266,7 +269,12 @@ func makeShatterWAV() -> Data {
             buf[s0 + j] += amp * e * (sin(2 * .pi * f * t) + 0.6 * sin(2 * .pi * f * 1.73 * t) + 0.3 * sin(2 * .pi * f * 2.41 * t))
         }
     }
-    let peak = max(0.001, buf.map(abs).max() ?? 1)
+    return wavData(buf)
+}
+
+/// 16-bit mono 44.1 kHz WAV from samples, normalized so the loudest sample is at 90%
+func wavData(_ buf: [Double]) -> Data {
+    let n = buf.count, peak = max(0.001, buf.map(abs).max() ?? 1)
     var d = Data()
     func u32(_ x: UInt32) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
     func u16(_ x: UInt16) { withUnsafeBytes(of: x.littleEndian) { d.append(contentsOf: $0) } }
@@ -276,6 +284,56 @@ func makeShatterWAV() -> Data {
     for v in buf { u16(UInt16(bitPattern: Int16(max(-1, min(1, v / peak * 0.9)) * 32767))) }
     return d
 }
+
+/// Machine-gun shot: a punchy, muffled "pok" with a little thump
+func makeGunshotWAV() -> Data {
+    let sr = 44100.0, n = Int(sr * 0.25)
+    var buf = [Double](repeating: 0, count: n), lp = 0.0
+    for i in 0..<n {
+        let t = Double(i) / sr
+        lp += (Double.random(in: -1...1) - lp) * 0.35          // softened noise: snow, not gunpowder
+        let f = 150 * exp(-t * 18) + 55
+        buf[i] = lp * 1.6 * exp(-t / 0.028) + 0.9 * sin(2 * .pi * f * t) * exp(-t / 0.04)
+    }
+    return wavData(buf)
+}
+
+/// A lit fuse: hissing with little crackles, one second long
+func makeSizzleWAV() -> Data {
+    let sr = 44100.0, n = Int(sr * Double(Cfg.fuseTime))
+    var buf = [Double](repeating: 0, count: n), prev = 0.0, pop = 0.0
+    for i in 0..<n {
+        let t = Double(i) / sr
+        let w = Double.random(in: -1...1), hp = w - prev
+        prev = w
+        if Double.random(in: 0...1) < 0.0015 { pop = Double.random(in: 0.6...1.4) }   // a crackle
+        pop *= 0.985
+        let env = min(1, t / 0.03) * (0.75 + 0.25 * sin(t * 37))
+        buf[i] = hp * (0.35 * env + pop)
+    }
+    return wavData(buf)
+}
+
+/// Cannon shot: a deep boom that rumbles away
+func makeBoomWAV() -> Data {
+    let sr = 44100.0, n = Int(sr * 1.6)
+    var buf = [Double](repeating: 0, count: n), lp = 0.0, prev = 0.0
+    for i in 0..<n {
+        let t = Double(i) / sr
+        let w = Double.random(in: -1...1)
+        lp += (w - lp) * 0.06
+        let f = 70 * exp(-t * 2) + 32
+        buf[i] = lp * 5 * exp(-t / 0.35) * min(1, t / 0.003)
+            + 0.9 * sin(2 * .pi * f * t) * exp(-t / 0.4)
+            + 0.5 * (w - prev) * exp(-t / 0.02)                 // the crack at the start
+        prev = w
+    }
+    return wavData(buf)
+}
+
+@MainActor let gunshotSounds: [NSSound] = (0..<3).compactMap { _ in NSSound(data: makeGunshotWAV()) }
+@MainActor let sizzleSound = NSSound(data: makeSizzleWAV())
+@MainActor let boomSound = NSSound(data: makeBoomWAV())
 
 /// A few takes of the shatter sound, so breaking ice doesn't sound the same every time (built on first use)
 @MainActor let shatterSounds: [NSSound] = (0..<3).compactMap { _ in NSSound(data: makeShatterWAV()) }
@@ -354,6 +412,8 @@ func makeShatterWAV() -> Data {
     var name: String?                     // on a snowman's head: its name
     var said: [String] = []               // on a snowman's head: what it said when it was built
     var carried = false          // bottom ball of a whole snowman that is being carried or falling in one piece
+    weak var gun: Gun?           // the hidden ball a gun's ammo stacks on
+    var fired = false            // shot out of a gun (so another gun's magazine doesn't catch it)
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
         body = SKSpriteNode(texture: bodyTex)
@@ -379,6 +439,218 @@ func makeShatterWAV() -> Data {
         below = nil
         vel = v
     }
+}
+
+// MARK: - Snow guns
+
+/// A gun carved out of ice, drawn facing right with the ground at y = 0. Points are in the image's own
+/// coordinates (points, bottom-left origin): where the ammo sits, where shots leave and where the fuse is.
+struct IceGunArt {
+    let image: NSImage
+    let seat: CGPoint
+    let muzzle: CGPoint
+    let fuse: CGPoint
+}
+
+func makeIceGunArt(cannon: Bool, width W: CGFloat) -> IceGunArt {
+    let uw: CGFloat = 300, uh: CGFloat = cannon ? 220 : 170       // design units
+    let u = W / uw, H = uh * u
+    let barrelT = CGAffineTransform(translationX: 165, y: 105).rotated(by: .pi * 25 / 180)
+    let seat = cannon ? CGPoint(x: 49, y: 41) : CGPoint(x: 105, y: 133)
+    let muzzle = cannon ? CGPoint(x: 120, y: 0).applying(barrelT) : CGPoint(x: 296, y: 83)
+    let fuse = cannon ? CGPoint(x: -48, y: 34).applying(barrelT) : .zero
+    let img = NSImage(size: NSSize(width: W, height: H), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        ctx.scaleBy(x: u, y: u)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let grad = CGGradient(colorsSpace: space, colors: [
+            CGColor(red: 0.95, green: 0.99, blue: 1.00, alpha: 0.92),
+            CGColor(red: 0.74, green: 0.89, blue: 0.99, alpha: 0.80),
+            CGColor(red: 0.52, green: 0.74, blue: 0.93, alpha: 0.86),
+        ] as CFArray, locations: [0, 0.5, 1])!
+        let deep = CGColor(red: 0.22, green: 0.45, blue: 0.72, alpha: 0.75)
+
+        /// One chiselled block of ice: shaded body, carved facets, a bright bevel on the lit edges and a dark rim
+        func ice(_ p: CGPath, facets: Int = 5) {
+            let bb = p.boundingBox
+            ctx.saveGState()
+            ctx.addPath(p); ctx.clip()
+            ctx.drawLinearGradient(grad, start: CGPoint(x: bb.minX, y: bb.maxY), end: CGPoint(x: bb.maxX, y: bb.minY),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            for _ in 0..<facets {                                  // flat facets left by the chisel
+                let a = CGPoint(x: rnd(bb.minX, bb.maxX), y: rnd(bb.minY, bb.maxY))
+                let tri = CGMutablePath()
+                tri.move(to: a)
+                tri.addLine(to: CGPoint(x: a.x + rnd(-1, 1) * bb.width * 0.6, y: a.y + rnd(-1, 1) * bb.height * 0.6))
+                tri.addLine(to: CGPoint(x: a.x + rnd(-1, 1) * bb.width * 0.6, y: a.y + rnd(-1, 1) * bb.height * 0.6))
+                tri.closeSubpath()
+                ctx.addPath(tri)
+                ctx.setFillColor(Bool.random() ? CGColor(red: 1, green: 1, blue: 1, alpha: rnd(0.08, 0.22))
+                                               : CGColor(red: 0.35, green: 0.6, blue: 0.88, alpha: rnd(0.06, 0.16)))
+                ctx.fillPath()
+                ctx.addPath(tri)
+                ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.28))
+                ctx.setLineWidth(0.6)
+                ctx.strokePath()
+            }
+            for (dx, dy, c) in [(1.4, -1.4, CGColor(red: 1, green: 1, blue: 1, alpha: 0.85)),       // lit bevel (top-left)
+                                (-1.4, 1.4, CGColor(red: 0.3, green: 0.55, blue: 0.85, alpha: 0.45))] as [(CGFloat, CGFloat, CGColor)] {
+                ctx.saveGState()
+                ctx.translateBy(x: dx, y: dy)
+                ctx.addPath(p)
+                ctx.setStrokeColor(c)
+                ctx.setLineWidth(2.2)
+                ctx.strokePath()
+                ctx.restoreGState()
+            }
+            ctx.restoreGState()
+            ctx.addPath(p)
+            ctx.setStrokeColor(deep)
+            ctx.setLineWidth(1.1)
+            ctx.strokePath()
+        }
+        func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, cut c: CGFloat = 0) -> CGPath {
+            guard c > 0 else { return CGPath(rect: CGRect(x: x, y: y, width: w, height: h), transform: nil) }
+            let p = CGMutablePath()                                // chamfered corners, like cut stone
+            p.addLines(between: [CGPoint(x: x + c, y: y), CGPoint(x: x + w - c, y: y), CGPoint(x: x + w, y: y + c),
+                                 CGPoint(x: x + w, y: y + h - c), CGPoint(x: x + w - c, y: y + h), CGPoint(x: x + c, y: y + h),
+                                 CGPoint(x: x, y: y + h - c), CGPoint(x: x, y: y + c)])
+            p.closeSubpath()
+            return p
+        }
+        func poly(_ pts: [CGPoint], _ t: CGAffineTransform = .identity) -> CGPath {
+            let p = CGMutablePath()
+            p.addLines(between: pts, transform: t)
+            p.closeSubpath()
+            return p
+        }
+        func slot(_ p: CGPath) {                                    // a groove carved into the ice
+            ctx.addPath(p)
+            ctx.setFillColor(CGColor(red: 0.25, green: 0.48, blue: 0.78, alpha: 0.55))
+            ctx.fillPath()
+            ctx.saveGState(); ctx.translateBy(x: 0.8, y: -0.8)
+            ctx.addPath(p); ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.6)); ctx.setLineWidth(0.8); ctx.strokePath()
+            ctx.restoreGState()
+        }
+        func glint(_ x: CGFloat, _ y: CGFloat, _ s: CGFloat) {      // a little sparkle on the ice
+            let p = CGMutablePath()
+            p.move(to: CGPoint(x: x - s, y: y)); p.addLine(to: CGPoint(x: x + s, y: y))
+            p.move(to: CGPoint(x: x, y: y - s)); p.addLine(to: CGPoint(x: x, y: y + s))
+            ctx.addPath(p); ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.95)); ctx.setLineWidth(1); ctx.strokePath()
+            ctx.fillEllipse(in: CGRect(x: x - 1.2, y: y - 1.2, width: 2.4, height: 2.4))
+        }
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+
+        if !cannon {
+            // Tripod (the far leg first)
+            ice(poly([CGPoint(x: 104, y: 58), CGPoint(x: 112, y: 58), CGPoint(x: 114, y: 0), CGPoint(x: 106, y: 0)]), facets: 2)
+            ice(poly([CGPoint(x: 92, y: 60), CGPoint(x: 101, y: 56), CGPoint(x: 46, y: 0), CGPoint(x: 34, y: 0)]), facets: 3)
+            ice(poly([CGPoint(x: 120, y: 56), CGPoint(x: 129, y: 60), CGPoint(x: 186, y: 0), CGPoint(x: 174, y: 0)]), facets: 3)
+            ice(rect(28, 0, 22, 5, cut: 2), facets: 1); ice(rect(170, 0, 22, 5, cut: 2), facets: 1); ice(rect(101, 0, 18, 4, cut: 1.5), facets: 1)
+            ice(rect(86, 50, 50, 16, cut: 4), facets: 3)                                   // cradle
+            // Spade grips and thumb trigger at the back
+            ice(rect(40, 64, 9, 40, cut: 3), facets: 2)
+            ice(rect(36, 98, 28, 8, cut: 3), facets: 1)
+            ice(rect(36, 62, 28, 7, cut: 3), facets: 1)
+            ice(rect(52, 79, 10, 9, cut: 2), facets: 1)
+            // Receiver, feed cover, sights
+            ice(rect(60, 60, 92, 46, cut: 7), facets: 7)
+            slot(rect(72, 70, 50, 4, cut: 2)); slot(rect(72, 80, 34, 3, cut: 1.5))
+            ice(rect(118, 66, 12, 10, cut: 2), facets: 1)                                  // charging handle
+            ice(rect(66, 104, 80, 11, cut: 4), facets: 3)
+            ice(poly([CGPoint(x: 138, y: 114), CGPoint(x: 146, y: 114), CGPoint(x: 145, y: 127), CGPoint(x: 140, y: 127)]), facets: 1)
+            // Barrel jacket with cooling slots, barrel, flash hider, front sight
+            ice(rect(150, 70, 102, 26, cut: 6), facets: 6)
+            for i in 0..<7 { slot(rect(160 + CGFloat(i) * 12.5, 76, 6, 14, cut: 3)) }
+            ice(rect(252, 77, 30, 12, cut: 3), facets: 2)
+            ice(rect(280, 72, 16, 22, cut: 4), facets: 2)
+            slot(rect(284, 76, 8, 3, cut: 1)); slot(rect(284, 87, 8, 3, cut: 1))
+            ice(poly([CGPoint(x: 238, y: 95), CGPoint(x: 245, y: 95), CGPoint(x: 244, y: 108), CGPoint(x: 239, y: 108)]), facets: 1)
+            // The magazine hopper on top, where the snowballs go
+            ice(poly([CGPoint(x: 80, y: 114), CGPoint(x: 130, y: 114), CGPoint(x: 140, y: 133), CGPoint(x: 70, y: 133)]), facets: 4)
+            slot(rect(82, 122, 46, 3, cut: 1.5))
+            glint(96, 102, 4); glint(205, 93, 5); glint(132, 130, 3.5); glint(70, 100, 3)
+        } else {
+            // Trail of the carriage, reaching back to the ground
+            ice(poly([CGPoint(x: 42, y: 0), CGPoint(x: 66, y: 0), CGPoint(x: 168, y: 60), CGPoint(x: 162, y: 86), CGPoint(x: 140, y: 90)]), facets: 4)
+            ice(poly([CGPoint(x: 118, y: 58), CGPoint(x: 186, y: 56), CGPoint(x: 198, y: 100), CGPoint(x: 128, y: 112)]), facets: 4)   // cheek
+            // Barrel: cascabel knob, tapered body with reinforcing bands and a swelled muzzle, aimed 25° up
+            let t = barrelT
+            ice(CGPath(ellipseIn: CGRect(x: -86, y: -9, width: 18, height: 18), transform: [t]), facets: 1)
+            ice(poly([CGPoint(x: -72, y: -5), CGPoint(x: -60, y: -6), CGPoint(x: -60, y: 6), CGPoint(x: -72, y: 5)], t), facets: 1)
+            ice(poly([CGPoint(x: -62, y: -21), CGPoint(x: 108, y: -13), CGPoint(x: 108, y: 13), CGPoint(x: -62, y: 21)], t), facets: 8)
+            for x in [-48, -10, 30, 70] as [CGFloat] {
+                let h = 21 - (x + 62) / 170 * 8 + 2.5
+                ice(poly([CGPoint(x: x, y: -h), CGPoint(x: x + 7, y: -h), CGPoint(x: x + 7, y: h), CGPoint(x: x, y: h)], t), facets: 1)
+            }
+            ice(poly([CGPoint(x: 100, y: -17), CGPoint(x: 120, y: -16), CGPoint(x: 120, y: 16), CGPoint(x: 100, y: 17)], t), facets: 2)
+            slot(poly([CGPoint(x: 118, y: -7), CGPoint(x: 121, y: -7), CGPoint(x: 121, y: 7), CGPoint(x: 118, y: 7)], t))   // the bore
+            ice(poly([CGPoint(x: -52, y: 20), CGPoint(x: -44, y: 20), CGPoint(x: -44, y: 26), CGPoint(x: -52, y: 26)], t), facets: 1)  // vent
+            // Fuse (string, so not ice)
+            let f0 = CGPoint(x: -48, y: 25).applying(t)
+            let fp = CGMutablePath(); fp.move(to: f0); fp.addQuadCurve(to: fuse, control: CGPoint(x: f0.x + 7, y: f0.y + 6))
+            ctx.addPath(fp); ctx.setStrokeColor(CGColor(red: 0.35, green: 0.25, blue: 0.15, alpha: 1)); ctx.setLineWidth(2); ctx.strokePath()
+            // Spoked wheel in front: rim, twelve spokes and a hub
+            let hub = CGPoint(x: 165, y: 62)
+            let rim = CGMutablePath()
+            rim.addEllipse(in: CGRect(x: hub.x - 60, y: hub.y - 60, width: 120, height: 120))
+            rim.addEllipse(in: CGRect(x: hub.x - 50, y: hub.y - 50, width: 100, height: 100))
+            ctx.saveGState()
+            ctx.addPath(rim); ctx.clip(using: .evenOdd)
+            ice(CGPath(ellipseIn: CGRect(x: hub.x - 61, y: hub.y - 61, width: 122, height: 122), transform: nil), facets: 6)
+            ctx.restoreGState()
+            ctx.addEllipse(in: CGRect(x: hub.x - 50, y: hub.y - 50, width: 100, height: 100)); ctx.setStrokeColor(deep); ctx.setLineWidth(1); ctx.strokePath()
+            for i in 0..<12 {
+                let a = CGFloat(i) * .pi / 6
+                let s = CGAffineTransform(translationX: hub.x, y: hub.y).rotated(by: a)
+                ice(poly([CGPoint(x: 10, y: -3), CGPoint(x: 51, y: -2.2), CGPoint(x: 51, y: 2.2), CGPoint(x: 10, y: 3)], s), facets: 0)
+            }
+            ice(CGPath(ellipseIn: CGRect(x: hub.x - 13, y: hub.y - 13, width: 26, height: 26), transform: nil), facets: 2)
+            ice(CGPath(ellipseIn: CGRect(x: hub.x - 5, y: hub.y - 5, width: 10, height: 10), transform: nil), facets: 0)
+            // The ammo crate behind the cannon, where the snowballs go
+            ice(rect(20, 0, 58, 41, cut: 3), facets: 4)
+            for y in [13, 27] as [CGFloat] { slot(rect(22, y, 54, 1.6)) }
+            ice(rect(17, 37, 64, 5, cut: 2), facets: 1)
+            glint(140, 140, 5); glint(120, 105, 4); glint(205, 72, 3.5); glint(30, 34, 3)
+        }
+        return true
+    }
+    return IceGunArt(image: img, seat: CGPoint(x: seat.x * u, y: seat.y * u),
+                     muzzle: CGPoint(x: muzzle.x * u, y: muzzle.y * u), fuse: CGPoint(x: fuse.x * u, y: fuse.y * u))
+}
+
+/// A machine gun or cannon carved from ice, standing on a snow surface. Snowballs stacked on it are its ammo.
+@MainActor final class Gun {
+    enum Kind { case machineGun, cannon }
+    let kind: Kind
+    let dir: CGFloat               // +1 fires to the right, -1 to the left
+    var x: CGFloat                 // middle of the gun
+    weak var pile: Pile?
+    let node = SKNode()            // at the gun's bottom-middle
+    let art: SKSpriteNode          // the ice sculpture, mirrored when dir is -1
+    let info: IceGunArt
+    let mag: Snowball              // invisible ball the ammo stacks on, kept at the magazine's seat
+    var lit = false
+    var size: CGSize { info.image.size }
+
+    init(kind: Kind, x: CGFloat, width: CGFloat, dir: CGFloat, pile: Pile?, mag: Snowball) {
+        self.kind = kind
+        self.x = x
+        self.dir = dir
+        self.pile = pile
+        self.mag = mag
+        info = makeIceGunArt(cannon: kind == .cannon, width: width)
+        art = SKSpriteNode(texture: SKTexture(image: info.image))
+        art.size = info.image.size
+        art.anchorPoint = CGPoint(x: 0.5, y: 0)
+        art.xScale = dir
+        node.zPosition = 6.45      // just behind the snowballs, so the ammo sits on top of it
+        node.addChild(art)
+        mag.r = 0
+    }
+
+    /// A point on the art (image coordinates, facing right) in the gun node's coordinates
+    func local(_ p: CGPoint) -> CGPoint { CGPoint(x: (p.x - size.width / 2) * dir, y: p.y) }
 }
 
 // MARK: - Flake
@@ -2328,6 +2600,8 @@ final class SnowScene: SKScene {
         ground?.redraw()
         for b in balls { b.node.removeFromParent() }
         balls.removeAll()
+        for g in guns { g.node.removeFromParent() }
+        guns.removeAll()
     }
 
     // MARK: Flake pool
@@ -2618,6 +2892,9 @@ final class SnowScene: SKScene {
         updateMouseCapture()
         if let b = dragBall { stepDrag(b, dt) } else { updateRolling() }
         stepBalls(dt)
+        gunAcc += dt
+        if gunAcc > 0.15 { gunAcc = 0; detectGuns() }
+        stepGuns()
         stepElf(dt)
         if lightsOn {
             if lights.values.contains(where: { $0.animating(t) }) { updateLights() }   // smooth swing, every frame
@@ -3006,7 +3283,7 @@ final class SnowScene: SKScene {
         guard let w = view?.window else { return }
         let m = mouse()
         let overBall = ballAt(m) != nil
-        let capture = dragBall != nil || overBall || frostAt(m) != nil || elfAt(m) != nil
+        let capture = dragBall != nil || overBall || gunAt(m) != nil || frostAt(m) != nil || elfAt(m) != nil
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
         // Over the menu bar, clicks go to the menu bar, not to us. A thin catcher window sits above the
         // menu bar and takes the click only while the mouse is right over a snowball.
@@ -3044,7 +3321,7 @@ final class SnowScene: SKScene {
     /// Balls in a stack from the bottom up
     func stack(from base: Snowball) -> [Snowball] {
         var out = [base]
-        while let a = above(out.last!), out.count < 10 { out.append(a) }
+        while let a = above(out.last!), out.count < 500 { out.append(a) }
         return out
     }
 
@@ -3072,9 +3349,11 @@ final class SnowScene: SKScene {
     func grab(at m: CGPoint, takeApart: Bool) {
         // A snowball under the cursor always wins: you grab it, even if the elf is standing right there
         guard let grabbed = ballAt(m) else {
-            if let e = elfAt(m) { pokeElf(e, at: m) } else if let s = frostAt(m) { shatter(s, from: m) }
+            if let g = gunAt(m) { if takeApart { smashGun(g) } else { fire(g) } }     // ⌥ Option-click smashes the gun
+            else if let e = elfAt(m) { pokeElf(e, at: m) } else if let s = frostAt(m) { shatter(s, from: m) }
             return
         }
+        if !takeApart, let g = base(of: grabbed).gun { fire(g); return }   // clicking its ammo fires too (⌥: take that ball off)
         var b = grabbed
         if isSnowman(base(of: grabbed)) && !takeApart {
             // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
@@ -3132,7 +3411,7 @@ final class SnowScene: SKScene {
             b.vel = .zero
             let st = stack(from: base(of: b))
             for (i, x) in st.enumerated() { x.node.zPosition = 6.5 + CGFloat(i) * 0.3 }
-            if st.count == 3 { makeSnowman(st) }
+            if st.count == 3, st[0].gun == nil { makeSnowman(st) }
         } else {
             b.node.zPosition = 6.5
             // A hard fling throws it to the friend picked in the menu
@@ -3178,7 +3457,7 @@ final class SnowScene: SKScene {
         var best: Snowball?
         var bestDist = CGFloat.greatestFiniteMagnitude
         for c in balls where c !== b && !c.falling && !c.dragging && !c.node.isHidden {
-            guard above(c) == nil, stack(from: base(of: c)).count < 3 else { continue }
+            guard above(c) == nil, base(of: c).gun == nil, stack(from: base(of: c)).count < 3 else { continue }
             let dx = abs(b.x - c.x), dy = b.y - c.y
             guard dx < c.r * 0.9 + b.r * 0.3, dy > 0, dy < c.r + b.r + 30 else { continue }
             if dx < bestDist { best = c; bestDist = dx }
@@ -3624,7 +3903,7 @@ final class SnowScene: SKScene {
     /// How many times its own size a snowball of radius r splats: bigger balls splat disproportionately bigger
     func splatScale(_ r: CGFloat) -> CGFloat {
         let t = max(0, min(1, (r - 8) / max(1, Cfg.ballMaxRadius - 8)))
-        let big = size.height * Cfg.splatMaxHeight / 3.4 / r   // the splat's lumpy body is about 3.4× its core radius tall
+        let big = size.height * Cfg.splatMaxHeight / 3.4 / min(r, Cfg.ballMaxRadius)   // the splat's body is ~3.4× its core radius tall
         return Cfg.splatScaleSmall + max(0, big - Cfg.splatScaleSmall) * t * t
     }
 
@@ -3633,8 +3912,8 @@ final class SnowScene: SKScene {
         guard let bt = ballTex else { return }
         var p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
         let edge = r * splatScale(r) * 1.7                     // keep a huge splat on the screen
-        p.x = min(max(p.x, edge), max(edge, size.width - edge))
-        p.y = min(max(p.y, edge), max(edge, size.height - edge))
+        p.x = edge * 2 > size.width ? size.width / 2 : min(max(p.x, edge), size.width - edge)
+        p.y = edge * 2 > size.height ? size.height / 2 : min(max(p.y, edge), size.height - edge)
         let incoming = SKSpriteNode(texture: bt)
         incoming.size = CGSize(width: r * 2, height: r * 2)
         incoming.position = p
@@ -3646,12 +3925,16 @@ final class SnowScene: SKScene {
         }
     }
 
+    var splatTextures: [SKTexture] = []
+
     func splatOnGlass(at p: CGPoint, r: CGFloat, from: String) {
         let k = splatScale(r)
         if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.volume = Float(min(1, 0.45 + k * 0.18)); snd.play() }
         let R = r * k
-        let blob = SKSpriteNode(texture: makeSplatTexture(R))
+        if splatTextures.count < 4 { splatTextures.append(makeSplatTexture(160)) }
+        let blob = SKSpriteNode(texture: splatTextures.randomElement())
         blob.size = CGSize(width: R * 4.8, height: R * 4.8)
+        blob.zRotation = rnd(-0.3, 0.3)
         blob.position = p
         blob.zPosition = 49
         blob.setScale(0.6)
@@ -3762,6 +4045,189 @@ final class SnowScene: SKScene {
         }
         if let snd = NSSound(named: "Blow")?.copy() as? NSSound { snd.volume = 0.5; snd.play() }
         return info
+    }
+
+    // MARK: Snow guns
+
+    var guns: [Gun] = []
+    var gunAcc: CGFloat = 0
+
+    /// Snowballs rolled into a gun shape get carved into an ice gun:
+    /// three in a row make a machine gun, two in a row with a third on top of one make a cannon
+    func detectGuns() {
+        let free = balls.filter { $0.pile != nil && $0.below == nil && !$0.falling && !$0.dragging
+                                  && !$0.node.isHidden && $0.r >= Cfg.gunMinRadius }
+            .sorted { $0.x < $1.x }
+        guard free.count >= 2 else { return }
+        var used = Set<ObjectIdentifier>()
+        func touching(_ a: Snowball, _ b: Snowball) -> Bool {
+            let gap = abs(b.x - a.x) - a.r - b.r
+            return a.pile === b.pile && gap < 6 && gap > -min(a.r, b.r)
+        }
+        func next(_ a: Snowball) -> Snowball? {      // the touching ball just to the right
+            free.first { $0.x > a.x && !used.contains(ObjectIdentifier($0)) && touching(a, $0) }
+        }
+        for a in free where !used.contains(ObjectIdentifier(a)) && above(a) == nil {
+            guard let b = next(a), above(b) == nil, let c = next(b), above(c) == nil else { continue }
+            for x in [a, b, c] { used.insert(ObjectIdentifier(x)) }
+            makeGun(.machineGun, from: [a, b, c], dir: b.x < size.width / 2 ? 1 : -1)   // points toward the middle of the screen
+        }
+        for a in free where !used.contains(ObjectIdentifier(a)) {
+            guard let b = next(a) else { continue }
+            let ta = above(a), tb = above(b)
+            guard (ta == nil) != (tb == nil), let top = ta ?? tb, above(top) == nil, top.r >= 6 else { continue }
+            for x in [a, b] { used.insert(ObjectIdentifier(x)) }
+            let wheel = ta != nil ? a : b, back = ta != nil ? b : a
+            makeGun(.cannon, from: [back, wheel, top], dir: wheel.x > back.x ? 1 : -1)   // fires away from the ball without the barrel
+        }
+    }
+
+    func makeGun(_ kind: Gun.Kind, from parts: [Snowball], dir: CGFloat) {
+        guard let bt = ballTex, let st = speckTex, let pile = parts[0].pile else { return }
+        let feet = kind == .machineGun ? parts : Array(parts.prefix(2))
+        let lo = feet.map { $0.x - $0.r }.min()!, hi = feet.map { $0.x + $0.r }.max()!
+        let avg = parts.map { $0.r }.reduce(0, +) / CGFloat(parts.count)
+        let width = max(kind == .machineGun ? 190 : 210, (hi - lo) * 1.5) * min(1.3, max(0.9, avg / 20))
+        let g = Gun(kind: kind, x: (lo + hi) / 2, width: width, dir: dir, pile: pile, mag: Snowball(body: bt, specks: st))
+        g.mag.gun = g
+        // The snowballs turn into the ice gun with a burst of powder
+        for p in parts {
+            for _ in 0..<6 { spawnClump(at: CGPoint(x: p.x + rnd(-p.r, p.r), y: p.y + rnd(-p.r, p.r)), vel: CGVector(dx: rnd(-80, 80), dy: rnd(40, 160)), sourceID: -3) }
+            p.node.removeFromParent()
+            if activeBall === p { activeBall = nil }
+        }
+        balls.removeAll { b in parts.contains { $0 === b } }
+        world.addChild(g.node)
+        guns.append(g)
+        stepGuns()
+        g.art.run(.customAction(withDuration: 0.25) { n, e in      // it grows out of the snow
+            let k = 0.2 + 0.8 * e / 0.25
+            n.xScale = dir * k
+            n.yScale = k
+        })
+        if let snd = shatterSounds.randomElement()?.copy() as? NSSound { snd.volume = 0.35; snd.play() }
+        showTag(kind == .machineGun ? "Ice machine gun! Drop snowballs on it, then click it"
+                                    : "Ice cannon! Drop snowballs in its crate, then click it",
+                at: CGPoint(x: g.x, y: g.node.position.y + g.size.height + 26))
+    }
+
+    /// ⌥ Option-click: the ice gun shatters, and its ammo falls off
+    func smashGun(_ g: Gun) {
+        let st = stack(from: g.mag).dropFirst()
+        for b in st { b.drop(vel: CGVector(dx: rnd(-90, 90), dy: rnd(60, 160))) }
+        let c = CGPoint(x: g.x, y: g.node.position.y + g.size.height / 2)
+        for _ in 0..<40 {
+            spawnShard(at: CGPoint(x: g.x + rnd(-0.45, 0.45) * g.size.width, y: g.node.position.y + rnd(0.05, 0.9) * g.size.height),
+                       from: c, size: rnd(8, 22))
+        }
+        if let snd = shatterSounds.randomElement()?.copy() as? NSSound { snd.play() }
+        g.node.removeFromParent()
+        guns.removeAll { $0 === g }
+    }
+
+    /// The ice gun under a point
+    func gunAt(_ m: CGPoint) -> Gun? {
+        guns.first { g in
+            !g.node.isHidden && CGRect(x: g.x - g.size.width / 2, y: g.node.position.y, width: g.size.width, height: g.size.height)
+                .insetBy(dx: g.size.width * 0.05, dy: 2).contains(m)
+        }
+    }
+
+    /// Every frame: guns sit on their snow (dropping to the ground if it goes away), and the ammo sits in the magazine
+    func stepGuns() {
+        for g in guns {
+            if let p = g.pile, let c = p.col(at: g.x) {
+                g.node.position = CGPoint(x: g.x, y: p.topY - 1)
+                g.node.isHidden = p.occ[c]
+            } else {
+                g.pile = ground
+                g.x = min(max(g.x, g.size.width / 2), size.width - g.size.width / 2)
+            }
+            let s = g.local(g.info.seat)
+            g.mag.x = g.node.position.x + s.x
+            g.mag.y = g.node.position.y + s.y
+            g.mag.node.isHidden = g.node.isHidden
+        }
+    }
+
+    /// Click on a gun: the machine gun fires at once, the cannon lights its fuse first
+    func fire(_ g: Gun) {
+        guard g.kind == .cannon else { shoot(g); return }
+        guard !g.lit else { return }
+        guard stack(from: g.mag).count > 1 else { shoot(g); return }      // no ammo: just the empty click
+        g.lit = true
+        (sizzleSound?.copy() as? NSSound)?.play()
+        let spark = SKAction.run { [weak g] in
+            guard let g = g else { return }
+            let s = SKShapeNode(circleOfRadius: rnd(1, 2.2))
+            s.fillColor = Bool.random() ? .systemYellow : .systemOrange
+            s.strokeColor = .clear
+            s.position = g.local(g.info.fuse)
+            s.zPosition = 1
+            g.node.addChild(s)
+            s.run(.sequence([.group([.moveBy(x: rnd(-14, 14), y: rnd(4, 18), duration: 0.3), .fadeOut(withDuration: 0.3)]),
+                             .removeFromParent()]))
+        }
+        g.node.run(.repeat(.sequence([spark, .wait(forDuration: 0.03)]), count: Int(Cfg.fuseTime / 0.03)))
+        g.node.run(.wait(forDuration: Cfg.fuseTime)) { [weak self, weak g] in
+            guard let self = self, let g = g, self.guns.contains(where: { $0 === g }) else { return }
+            g.lit = false
+            self.shoot(g)
+        }
+    }
+
+    /// Fire the top snowball of the magazine at the friend picked in the menu (or across this screen)
+    func shoot(_ g: Gun) {
+        let st = stack(from: g.mag)
+        guard st.count > 1, let a = st.last else {
+            if let snd = NSSound(named: "Tink")?.copy() as? NSSound { snd.play() }
+            showTag("Out of ammo: drop snowballs on it", at: CGPoint(x: g.x, y: g.node.position.y + g.size.height + 26))
+            return
+        }
+        balls.removeAll { $0 === a }
+        a.node.removeFromParent()
+        let cannon = g.kind == .cannon
+        let r = cannon ? Cfg.cannonBallRadius : a.r          // the cannon always fires a giant ball
+        let lm = g.local(g.info.muzzle)
+        let m = CGPoint(x: g.node.position.x + lm.x, y: g.node.position.y + lm.y)
+        if let s = (cannon ? boomSound : gunshotSounds.randomElement())?.copy() as? NSSound { s.volume = cannon ? 1 : 0.7; s.play() }
+        let kick: CGFloat = cannon ? 8 : 3
+        g.art.run(.sequence([.moveBy(x: -g.dir * kick, y: 0, duration: 0.04), .moveBy(x: g.dir * kick, y: 0, duration: cannon ? 0.3 : 0.06)]))
+        for _ in 0..<(cannon ? 24 : 6) {                     // a puff of snow out of the muzzle
+            spawnClump(at: m, vel: CGVector(dx: g.dir * rnd(60, cannon ? 420 : 240), dy: rnd(-40, cannon ? 260 : 120)), sourceID: -3)
+        }
+        guard let bt = ballTex, let sp = speckTex else { return }
+        if onThrow?(r) == true {
+            // Off to the friend: it streaks away from the muzzle into the distance
+            let s = SKSpriteNode(texture: bt)
+            s.size = CGSize(width: r * 2, height: r * 2)
+            s.position = m
+            s.zPosition = 9
+            world.addChild(s)
+            let d: TimeInterval = cannon ? 0.5 : 0.25
+            s.run(.sequence([.group([.moveBy(x: g.dir * (cannon ? 600 : 900), y: cannon ? 300 : 30, duration: d),
+                                     .scale(to: 0.2, duration: d), .fadeOut(withDuration: d)]),
+                             .removeFromParent()]))
+        } else {
+            // Nobody picked to fire at: the shot flies across your own screen
+            let b = Snowball(body: bt, specks: sp)
+            b.r = r
+            b.x = m.x
+            b.y = m.y
+            b.fired = true
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            b.drop(vel: cannon ? CGVector(dx: g.dir * 1000, dy: 520) : CGVector(dx: g.dir * 1500, dy: 150))
+        }
+    }
+
+    /// A snowball let go of (or falling) anywhere above a gun lands on top of its magazine's stack
+    func magazineTarget(for b: Snowball) -> Snowball? {
+        for g in guns where !g.node.isHidden && abs(b.x - g.x) < g.size.width / 2 + 8 && b.y > g.node.position.y {
+            return stack(from: g.mag).last
+        }
+        return nil
     }
 
     // MARK: Snowballs
@@ -3915,6 +4381,12 @@ final class SnowScene: SKScene {
                 if !b.carried, let e = elf, e.hits(CGPoint(x: b.x, y: b.y), radius: b.r) {
                     snowballHitsElf(e, b)            // splat! right on the elf
                     gone = true
+                } else if !b.carried, !b.fired, b.vel.dy < 0, let top = magazineTarget(for: b),
+                          b.y - b.r <= top.y + top.r + b.r * 0.82 - b.r + 4 {
+                    b.falling = false                // lands on a gun's ammo stack instead of bursting
+                    b.vel = .zero
+                    b.below = top
+                    for (k, x) in stack(from: base(of: b)).enumerated() { x.node.zPosition = 6.5 + CGFloat(k) * 0.3 }
                 } else if b.vel.dy < 0, let p = landingSurface(x: b.x, from: prevBottom, to: b.y - b.r) {
                     if b.carried {
                         land(b, on: p)               // a snowman lands on its feet
@@ -4400,7 +4872,7 @@ final class SnowNet {
     private func accept(_ c: NWConnection) {
         let now = Date()
         recent = recent.filter { now.timeIntervalSince($0) < 10 }
-        guard recent.count < 15 else { c.cancel(); return }      // nobody gets to flood the screen
+        guard recent.count < 40 else { c.cancel(); return }      // nobody gets to flood the screen
         recent.append(now)
         c.start(queue: .main)
         read(c, Data())
@@ -4433,7 +4905,7 @@ final class SnowNet {
         switch kind {
         case "ball":
             guard let r = (o["r"] as? NSNumber)?.doubleValue, r.isFinite else { return nil }
-            return .ball(r: min(max(CGFloat(r), 8), Cfg.ballMaxRadius), from: from)
+            return .ball(r: min(max(CGFloat(r), 8), Cfg.cannonBallRadius), from: from)
         case "snowman":
             var radii = ((o["radii"] as? [NSNumber]) ?? []).map { $0.doubleValue }.filter { $0.isFinite }
                 .map { min(max(CGFloat($0), 8), Cfg.ballMaxRadius) }
@@ -4861,12 +5333,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it, or just keep working and it melts
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
+        🔫  Ice guns: roll medium or bigger snowballs into one of the shapes below and they get carved into an ice gun. Drop snowballs anywhere on it to load its magazine, as many as you like: they stack up exactly as they are, never become snowmen and don't burst. Click the gun to fire at the friend you picked (nobody picked: it fires across your screen). ⌥ Option-click a gun to smash it
+            • Machine gun: 3 snowballs in a row. Fires the top snowball at its own size, as fast as you can click. Points toward the middle of the screen
+            • Cannon: 2 in a row with 1 stacked on top. Click to light the fuse; a second later it fires a giant snowball, 1.5× bigger than you can roll. Fires away from the ball without the barrel
+            Build snowmen away from other snowballs, or they may turn into a cannon!
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
         """
+        let pic = NSImageView(frame: NSRect(x: 0, y: 0, width: 540, height: 205))
+        pic.image = gunPicture()
+        alert.accessoryView = pic
         alert.addButton(withTitle: "Let it snow!")
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
+    }
+
+    /// How to build the two guns, and what they turn into, for the How to Play window
+    func gunPicture() -> NSImage {
+        let mg = makeIceGunArt(cannon: false, width: 200), cn = makeIceGunArt(cannon: true, width: 190)
+        return NSImage(size: NSSize(width: 540, height: 340), flipped: false) { _ in
+            let line = NSColor.secondaryLabelColor, text = NSColor.labelColor
+            func ball(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, ammo: Bool = false) {
+                let p = NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
+                NSColor.white.setFill()
+                p.fill()
+                line.setStroke()
+                p.lineWidth = 1.5
+                if ammo { p.setLineDash([4, 3], count: 2, phase: 0) }
+                p.stroke()
+            }
+            func label(_ s: String, _ x: CGFloat, _ y: CGFloat, bold: Bool = false) {
+                let a: [NSAttributedString.Key: Any] = [.font: bold ? NSFont.boldSystemFont(ofSize: 13) : NSFont.systemFont(ofSize: 11),
+                                                        .foregroundColor: bold ? text : line]
+                let w = (s as NSString).size(withAttributes: a).width
+                (s as NSString).draw(at: NSPoint(x: x - w / 2, y: y), withAttributes: a)
+            }
+            func ground(_ x0: CGFloat, _ x1: CGFloat, _ y: CGFloat) {
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: x0, y: y)); p.line(to: NSPoint(x: x1, y: y))
+                line.setStroke(); p.lineWidth = 1; p.stroke()
+            }
+            func arrow(_ x: CGFloat) {
+                let p = NSBezierPath()
+                p.move(to: NSPoint(x: x, y: 92)); p.line(to: NSPoint(x: x, y: 118))
+                p.move(to: NSPoint(x: x - 6, y: 111)); p.line(to: NSPoint(x: x, y: 118)); p.line(to: NSPoint(x: x + 6, y: 111))
+                line.setStroke(); p.lineWidth = 1.5; p.stroke()
+            }
+            func gun(_ art: IceGunArt, _ cx: CGFloat, ammo: Int) {
+                let o = NSPoint(x: cx - art.image.size.width / 2, y: 128)
+                ground(cx - 120, cx + 120, 128)
+                art.image.draw(at: o, from: .zero, operation: .sourceOver, fraction: 1)
+                var y = o.y + art.seat.y + 14 * 0.82
+                for _ in 0..<ammo { ball(o.x + art.seat.x, y, 14, ammo: true); y += 14 + 14 * 0.82 }
+            }
+            label("Machine gun", 135, 318, bold: true)
+            gun(mg, 135, ammo: 3)
+            arrow(135)
+            ground(40, 230, 30)
+            ball(91, 52, 22); ball(135, 52, 22); ball(179, 52, 22)
+            label("roll 3 snowballs into a row", 135, 8)
+            label("Cannon", 405, 318, bold: true)
+            gun(cn, 405, ammo: 2)
+            arrow(405)
+            ground(310, 500, 30)
+            ball(383, 52, 22); ball(427, 52, 22); ball(427, 87, 15)
+            label("2 in a row + 1 stacked on top", 405, 8)
+            return true
+        }
     }
 
     @objc func toggleLights() {
