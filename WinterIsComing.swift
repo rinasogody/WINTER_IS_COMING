@@ -3139,9 +3139,16 @@ final class SnowScene: SKScene {
     ]
 
     /// A name no other snowman has yet (when they're all taken: "Pebble the 2nd", and so on)
+    @MainActor static var lastInitial: Character?
+
     static func newSnowmanName() -> String {
-        if let n = names.filter({ !usedNames.contains($0) }).randomElement() {
+        // Pick at random from the names still free, avoiding the first letter of the last one
+        // (otherwise a run like Agon, Andi, Arbena can happen and doesn't feel random)
+        let free = names.filter { !usedNames.contains($0) }
+        let fresh = free.filter { $0.first != lastInitial }
+        if let n = (fresh.isEmpty ? free : fresh).randomElement() {
             usedNames.insert(n)
+            lastInitial = n.first
             return n
         }
         var k = 2
