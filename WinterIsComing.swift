@@ -582,25 +582,12 @@ func makeSnowGunArt(cannon: Bool, width W: CGFloat) -> SnowGunArt {
             slot(rect(82, 122, 46, 3, cut: 1.5))
             glint(96, 102, 4); glint(205, 93, 5); glint(132, 130, 3.5); glint(70, 100, 3)
         } else {
-            // A car wheel under the carriage (behind it, clear of the barrel): darker tyre with tread, flat rim
+            // A plain car wheel under the carriage (behind it, clear of the barrel): slightly darker tyre, flat rim
             let hub = CGPoint(x: 165, y: 38)
             func disc(_ r: CGFloat) -> CGPath { CGPath(ellipseIn: CGRect(x: hub.x - r, y: hub.y - r, width: r * 2, height: r * 2), transform: nil) }
-            ice(disc(38), facets: 4)
-            ctx.addPath(disc(38)); ctx.setFillColor(CGColor(red: 0.30, green: 0.35, blue: 0.45, alpha: 0.5)); ctx.fillPath()
-            for i in 0..<24 {
-                let a = CGFloat(i) * .pi / 12
-                let tread = CGMutablePath()
-                tread.move(to: CGPoint(x: hub.x + cos(a) * 33.5, y: hub.y + sin(a) * 33.5))
-                tread.addLine(to: CGPoint(x: hub.x + cos(a) * 37.5, y: hub.y + sin(a) * 37.5))
-                ctx.addPath(tread); ctx.setStrokeColor(CGColor(red: 0.28, green: 0.32, blue: 0.42, alpha: 0.7)); ctx.setLineWidth(2); ctx.strokePath()
-            }
-            ice(disc(25), facets: 2)
-            ctx.addPath(disc(25)); ctx.setFillColor(CGColor(red: 0.45, green: 0.50, blue: 0.60, alpha: 0.16)); ctx.fillPath()
-            ctx.addPath(disc(21)); ctx.setStrokeColor(CGColor(red: 0.6, green: 0.67, blue: 0.8, alpha: 0.5)); ctx.setLineWidth(1); ctx.strokePath()
-            for i in 0..<5 {                                    // lug nuts
-                let a = CGFloat(i) * 2 * .pi / 5 + .pi / 2
-                slot(CGPath(ellipseIn: CGRect(x: hub.x + cos(a) * 11 - 1.8, y: hub.y + sin(a) * 11 - 1.8, width: 3.6, height: 3.6), transform: nil))
-            }
+            ice(disc(38), facets: 2)
+            ctx.addPath(disc(38)); ctx.setFillColor(CGColor(red: 0.45, green: 0.52, blue: 0.64, alpha: 0.2)); ctx.fillPath()
+            ice(disc(25), facets: 1)
             ice(disc(6), facets: 0)                              // centre cap
             // Trail of the carriage, reaching back to the ground
             ice(poly([CGPoint(x: 42, y: 0), CGPoint(x: 66, y: 0), CGPoint(x: 140, y: 80), CGPoint(x: 136, y: 96), CGPoint(x: 122, y: 96)]), facets: 4)
