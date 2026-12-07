@@ -44,12 +44,13 @@ enum Cfg {
     static let bulbLength: CGFloat = 9       // length of a glass bulb
     static let capHeight: CGFloat = 3        // height of the green socket that clips the bulb onto the wire
     static let dockGain: CGFloat = 3.0       // snow landing on the Dock counts this many times more, so it builds up
-    static let frostIdleDelay: Double = 60   // seconds without mouse/keyboard before frost starts creeping in
+    static let frostIdleDelay: Double = 120  // seconds without mouse/keyboard before frost starts creeping in
+    static let frostMeltTime: CGFloat = 120  // seconds of use to melt full frost (a thin rim is gone in seconds)
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
-    static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
+    static let splatMaxHeight: CGFloat = 0.7 // …and a max-size one covers this share of the screen's height
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
 }
 
@@ -170,6 +171,72 @@ let layers: [Layer] = [
                                startCenter: CGPoint(x: s * 0.38, y: s * 0.64), startRadius: 0,
                                endCenter: CGPoint(x: s * 0.5, y: s * 0.5), endRadius: s * 0.55,
                                options: [.drawsAfterEndLocation])
+        return true
+    }
+    return SKTexture(image: img)
+}
+
+// A snowball splatted on the glass: packed, lumpy snow with grainy specks and crumbs sprayed outwards.
+// R is the core radius in points; the image is 4.8R wide so the outer crumbs fit.
+@MainActor func makeSplatTexture(_ R: CGFloat) -> SKTexture {
+    let S = (R * 4.8).rounded(.up)
+    let img = NSImage(size: NSSize(width: S, height: S), flipped: false) { _ in
+        guard let ctx = NSGraphicsContext.current?.cgContext,
+              let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                  CGColor(red: 1.00, green: 1.00, blue: 1.00, alpha: 1),
+                  CGColor(red: 0.95, green: 0.97, blue: 1.00, alpha: 1),
+                  CGColor(red: 0.84, green: 0.89, blue: 0.97, alpha: 1),
+              ] as CFArray, locations: [0, 0.6, 1]) else { return false }
+        let c = CGPoint(x: S / 2, y: S / 2)
+        var clumps: [(CGPoint, CGFloat)] = []
+        for _ in 0..<150 {                                   // the packed mass, densest in the middle
+            let a = rnd(0, 2 * .pi), d = R * 1.45 * pow(rnd(0, 1), 0.75)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.14, 0.34) * (1 - 0.45 * d / (R * 1.45))))
+        }
+        for _ in 0..<8 {                                     // sprays of crumbs, smaller the farther they flew
+            let a = rnd(0, 2 * .pi)
+            for _ in 0..<Int.random(in: 3...7) {
+                let d = R * rnd(1.4, 2.3), aa = a + rnd(-0.12, 0.12)
+                clumps.append((CGPoint(x: c.x + cos(aa) * d, y: c.y + sin(aa) * d), R * rnd(0.025, 0.09) * (2.6 - d / R)))
+            }
+        }
+        for _ in 0..<40 {                                    // loose crumbs all around
+            let a = rnd(0, 2 * .pi), d = R * rnd(1.3, 2.25)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.02, 0.06)))
+        }
+        // Edge grit: lots of tiny lumps around the rim so the outline is crumbly, not smooth
+        for _ in 0..<160 {
+            let a = rnd(0, 2 * .pi), d = R * rnd(1.15, 1.6)
+            clumps.append((CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d), R * rnd(0.02, 0.07)))
+        }
+        func silhouette(_ dx: CGFloat, _ dy: CGFloat) {
+            for (q, rr) in clumps { ctx.addEllipse(in: CGRect(x: q.x - rr + dx, y: q.y - rr + dy, width: rr * 2, height: rr * 2)) }
+        }
+        // One solid mass: a soft blue shadow just below-right, then the snow itself lit from the top-left
+        ctx.setFillColor(CGColor(red: 0.55, green: 0.63, blue: 0.78, alpha: 0.35))
+        silhouette(R * 0.015, -R * 0.025); ctx.fillPath()
+        ctx.saveGState()
+        silhouette(0, 0); ctx.clip()
+        ctx.drawRadialGradient(grad, startCenter: CGPoint(x: c.x - R * 0.5, y: c.y + R * 0.55), startRadius: 0,
+                               endCenter: c, endRadius: R * 1.7, options: [.drawsAfterEndLocation])
+        // Packed-snow texture: faint dimples, blue grain and sparkly highlights, all inside the mass
+        let soft = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+            CGColor(red: 0.62, green: 0.70, blue: 0.86, alpha: 0.22), CGColor(red: 0.62, green: 0.70, blue: 0.86, alpha: 0),
+        ] as CFArray, locations: [0, 1])!
+        for _ in 0..<90 {
+            let a = rnd(0, 2 * .pi), d = R * 1.3 * pow(rnd(0, 1), 0.6), rr = R * rnd(0.06, 0.2)
+            let q = CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+            ctx.drawRadialGradient(soft, startCenter: q, startRadius: 0, endCenter: q, endRadius: rr, options: [])
+        }
+        for _ in 0..<Int(R * R / 12 + 80) {
+            let a = rnd(0, 2 * .pi), d = R * 1.6 * rnd(0, 1).squareRoot(), g = rnd(0.4, 1.4)
+            let q = CGPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+            let bright = Bool.random()
+            ctx.setFillColor(bright ? CGColor(red: 1, green: 1, blue: 1, alpha: 0.9)
+                                    : CGColor(red: 0.58, green: 0.67, blue: 0.84, alpha: rnd(0.25, 0.55)))
+            ctx.fillEllipse(in: CGRect(x: q.x - g, y: q.y - g, width: g * 2, height: g * 2))
+        }
+        ctx.restoreGState()
         return true
     }
     return SKTexture(image: img)
@@ -2388,9 +2455,11 @@ final class SnowScene: SKScene {
         n.isHidden = frost.allSatisfy { $0 < 0.002 }
     }
 
+    /// Grow (positive) or melt (negative) the frost in every direction
     func addFrost(_ amount: CGFloat) {
-        guard amount > 0 else { return }
-        for i in 0..<8 { frost[i] = min(1, frost[i] + amount) }
+        let f = frost.map { max(0, min(1, $0 + amount)) }
+        guard f != frost else { return }
+        frost = f
         pushFrost()
     }
 
@@ -3648,13 +3717,17 @@ final class SnowScene: SKScene {
     /// How many times its own size a snowball of radius r splats: bigger balls splat disproportionately bigger
     func splatScale(_ r: CGFloat) -> CGFloat {
         let t = max(0, min(1, (r - 8) / max(1, Cfg.ballMaxRadius - 8)))
-        return Cfg.splatScaleSmall + (Cfg.splatScaleBig - Cfg.splatScaleSmall) * t
+        let big = size.height * Cfg.splatMaxHeight / 3.4 / r   // the splat's lumpy body is about 3.4× its core radius tall
+        return Cfg.splatScaleSmall + max(0, big - Cfg.splatScaleSmall) * t * t
     }
 
     /// A friend's snowball flies at the screen and splats on the glass
     func catchSnowball(r: CGFloat, from: String) {
         guard let bt = ballTex else { return }
-        let p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
+        var p = CGPoint(x: rnd(size.width * 0.15, size.width * 0.85), y: rnd(size.height * 0.45, size.height * 0.85))
+        let edge = r * splatScale(r) * 1.7                     // keep a huge splat on the screen
+        p.x = min(max(p.x, edge), max(edge, size.width - edge))
+        p.y = min(max(p.y, edge), max(edge, size.height - edge))
         let incoming = SKSpriteNode(texture: bt)
         incoming.size = CGSize(width: r * 2, height: r * 2)
         incoming.position = p
@@ -3669,29 +3742,11 @@ final class SnowScene: SKScene {
     func splatOnGlass(at p: CGPoint, r: CGFloat, from: String) {
         let k = splatScale(r)
         if let snd = NSSound(named: "Pop")?.copy() as? NSSound { snd.volume = Float(min(1, 0.45 + k * 0.18)); snd.play() }
-        let blob = SKNode()
+        let R = r * k
+        let blob = SKSpriteNode(texture: makeSplatTexture(R))
+        blob.size = CGSize(width: R * 4.8, height: R * 4.8)
         blob.position = p
         blob.zPosition = 49
-        let R = r * k
-        func puff(_ x: CGFloat, _ y: CGFloat, _ rr: CGFloat) {
-            let c = SKShapeNode(circleOfRadius: max(1, rr))
-            c.fillColor = NSColor(calibratedWhite: 0.98, alpha: 0.96)
-            c.strokeColor = NSColor(calibratedRed: 0.80, green: 0.88, blue: 0.97, alpha: 0.6)
-            c.lineWidth = 1
-            c.position = CGPoint(x: x, y: y)
-            blob.addChild(c)
-        }
-        puff(0, 0, R)
-        let lumps = 9 + Int(k * 3)
-        for j in 0..<lumps {                               // lumpy edge
-            let a = CGFloat(j) / CGFloat(lumps) * 2 * .pi + rnd(-0.3, 0.3), d = R * rnd(0.8, 1.3)
-            puff(cos(a) * d, sin(a) * d, R * rnd(0.18, 0.42))
-        }
-        for _ in 0..<(4 + Int(k * 3)) {                    // little flecks around it
-            let a = rnd(0, 2 * .pi), d = R * rnd(1.5, 2.3)
-            puff(cos(a) * d, sin(a) * d, R * rnd(0.06, 0.14))
-        }
-        for _ in 0..<(1 + Int(k)) { puff(rnd(-R * 0.6, R * 0.6), -R * rnd(1.0, 1.5), R * rnd(0.12, 0.22)) }   // drips
         blob.setScale(0.6)
         addChild(blob)
         blob.run(.scale(to: 1, duration: 0.08))
@@ -3703,10 +3758,14 @@ final class SnowScene: SKScene {
         let dur = max(0.6, Double(dist / 140))
         blob.run(.sequence([
             .wait(forDuration: 1.4),
-            .customAction(withDuration: dur) { n, el in
+            .customAction(withDuration: dur) { [weak self] n, el in
                 let t = el / CGFloat(dur)
                 n.position.y = startY - dist * t * t
-                n.yScale = 1 + 0.25 * t
+                n.setScale(1 - 0.35 * t)                       // it loses snow as it slides
+                if Int.random(in: 0..<3) == 0 {                // and clumps break off the bottom
+                    self?.spawnClump(at: CGPoint(x: n.position.x + R * rnd(-0.8, 0.8), y: n.position.y - R * rnd(0.5, 0.9) * n.xScale),
+                                     vel: CGVector(dx: rnd(-50, 50), dy: rnd(-80, 30)), sourceID: -3)
+                }
             },
             .removeFromParent(),
         ])) { [weak self] in self?.landCaughtBall(x: p.x, r: r) }
@@ -4645,11 +4704,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: Frost
 
-    /// While nobody touches the mouse or keyboard, frost slowly creeps in from the edges
+    /// While nobody touches the mouse or keyboard, frost slowly creeps in from the edges; while you use the Mac it melts
     func frostTick(_ dt: Double) {
         guard frostOn, !userPaused, awaySince == nil else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
-        if idle > Cfg.frostIdleDelay { for s in scenes { s.addFrost(CGFloat(dt) / Cfg.frostFullTime) } }
+        let amount = idle > Cfg.frostIdleDelay ? CGFloat(dt) / Cfg.frostFullTime : -CGFloat(dt) / Cfg.frostMeltTime
+        for s in scenes { s.addFrost(amount) }
     }
 
     /// Back after being locked or asleep: the frost grew the whole time you were gone
@@ -4657,8 +4717,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let a = awaySince else { return }
         awaySince = nil
         guard frostOn else { return }
-        let amount = CGFloat(Date().timeIntervalSince(a)) / Cfg.frostFullTime
-        for s in scenes { s.addFrost(amount) }
+        // Like the idle frost: the first couple of minutes away don't count, so a quick display nap adds nothing
+        let away = Date().timeIntervalSince(a) - Cfg.frostIdleDelay
+        guard away > 0 else { return }
+        for s in scenes { s.addFrost(CGFloat(away) / Cfg.frostFullTime) }
     }
 
     @objc func screenLocked() {
@@ -4891,7 +4953,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🧝  Meet the elf: he keeps the snow away from the clock. Poke him, or bury him in snow!
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
-        🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it
+        🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it, or just keep working and it melts
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
