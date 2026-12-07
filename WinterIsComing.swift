@@ -27,9 +27,6 @@ enum Cfg {
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
     static let ballMaxRadius: CGFloat = 50   // and stops growing at this size
     static let maxBalls = 20                 // oldest resting snowballs are removed beyond this (never snowmen)
-    static let iglooWidth: CGFloat = 150     // width of the igloo
-    static let iglooYard: CGFloat = 260      // width of the snowy yard in front of the igloo, where snowmen are safe
-    static let iglooMargin: CGFloat = 24     // distance of the igloo from the right edge of the main screen
     static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
     static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
     static let elfScale: CGFloat = 1.1       // size of the elf
@@ -2174,9 +2171,6 @@ final class SnowScene: SKScene {
     var speckTex: SKTexture?
     var bulbTex: SKTexture?
     var lastFace = -1, lastOutfit = -1
-    var iglooPile: Pile?                         // the igloo's yard: never moves or melts, so snowmen there stay put
-    var iglooNode: SKNode?
-    var iglooOn = (UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true   // on by default
     var dockMisses = 0                           // reads of the Dock that failed in a row
     var elf: ShovelElf?
     var elfOn = (UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true   // on by default
@@ -2210,7 +2204,6 @@ final class SnowScene: SKScene {
         for b in balls where b.pile === ground { b.drop(vel: .zero) }
         ground?.remove()
         ground = Pile(minX: 0, topY: 0, width: size.width, maxH: Cfg.groundPileMax, parent: world)
-        buildIgloo()
     }
 
     func clearAll() {
@@ -2219,8 +2212,6 @@ final class SnowScene: SKScene {
         dockPile?.redraw()
         ground?.clear()
         ground?.redraw()
-        iglooPile?.clear()
-        iglooPile?.redraw()
         for b in balls { b.node.removeFromParent() }
         balls.removeAll()
     }
@@ -2891,185 +2882,6 @@ final class SnowScene: SKScene {
         say(e, ["Take that!", "Snowball fight!", "Gotcha!"].randomElement()!)
     }
 
-    // MARK: Igloo
-
-    var isPrimaryScreen: Bool { screen == nil || screen == NSScreen.screens.first }
-
-    func setIgloo(_ on: Bool) {
-        iglooOn = on
-        UserDefaults.standard.set(on, forKey: "igloo")
-        buildIgloo()
-    }
-
-    /// The igloo stands on top of the Dock, at its right end (or at the bottom right of the main screen
-    /// when the Dock is hidden). Its snowy yard never melts, so snowmen standing there stay put.
-    /// When the Dock changes size, the igloo moves with it and takes its snowmen along.
-    func buildIgloo() {
-        let residents = balls.filter { $0.pile != nil && $0.pile === iglooPile }
-        let oldYardX = iglooPile?.minX
-        let oldSnow = iglooPile?.h ?? []
-        iglooNode?.removeFromParent()
-        iglooNode = nil
-        iglooPile?.remove()
-        iglooPile = nil
-        let W = Cfg.iglooWidth
-        var yardW = Cfg.iglooYard
-        var floor: CGFloat = 0                         // what the igloo stands on
-        var right = size.width - Cfg.iglooMargin       // right edge of the igloo
-        var onDock = false
-        if let d = dockRect, d.width > W + 140 {
-            onDock = true
-            floor = d.maxY + Cfg.dockTopOffset
-            right = d.maxX - 6
-            yardW = min(Cfg.iglooYard, d.width - W - 20)
-        }
-        guard iglooOn, isPrimaryScreen, tex != nil, right - W - yardW > 0 else {
-            for b in residents { b.drop(vel: .zero) }
-            return
-        }
-        let L = SnowmanLook.self
-        let node = SKNode()
-        let iceFill = L.rgb(0.93, 0.96, 1.0)
-        let iceLine = L.rgb(0.70, 0.80, 0.93)
-        let warm = L.rgb(1.0, 0.68, 0.28)
-        let iglooX = right - W                               // left edge of the dome
-        let base: CGFloat = onDock ? floor : 6
-        let cx = iglooX + W / 2, rx = W / 2, ry: CGFloat = W * 0.62
-        let yardX = iglooX - yardW + 6
-        let yardTop: CGFloat = onDock ? floor : 16
-
-        /// Upper half of an ellipse, as a closed shape
-        func dome(_ x: CGFloat, _ y: CGFloat, _ a: CGFloat, _ b: CGFloat) -> CGPath {
-            let p = CGMutablePath()
-            p.addArc(center: .zero, radius: 1, startAngle: 0, endAngle: .pi, clockwise: false,
-                     transform: CGAffineTransform(translationX: x, y: y).scaledBy(x: a, y: b))
-            p.closeSubpath()
-            return p
-        }
-        func halfWidth(_ y: CGFloat, _ a: CGFloat, _ b: CGFloat, _ y0: CGFloat) -> CGFloat {
-            let d = (y - y0) / b
-            return d >= 1 ? 0 : a * (1 - d * d).squareRoot()
-        }
-
-        // Snow bank under the yard (on the Dock, the Dock itself is the floor)
-        if !onDock {
-            let bank = L.box(node, CGRect(x: yardX - 8, y: -12, width: yardW + 20 + W, height: yardTop + 12),
-                             L.rgb(0.98, 0.99, 1.0), corner: 14)
-            bank.strokeColor = iceLine
-            bank.lineWidth = 1.5
-            bank.zPosition = 4.6
-        }
-
-        // Warm light spilling out of the doorway onto the snow
-        let spill = L.oval(node, CGRect(x: iglooX - 95, y: yardTop - 6, width: 110, height: 16), L.rgb(1.0, 0.7, 0.3, 0.28))
-        spill.zPosition = 5.2
-        L.pulse(spill, 1.06, 0.9)
-
-        // The dome
-        let body = L.fill(node, dome(cx, base, rx, ry), iceFill, outline: iceLine, width: 2)
-        body.zPosition = 5.6
-        let shine = L.fill(node, dome(cx - rx * 0.14, base, rx * 0.78, ry * 0.9), L.rgb(1, 1, 1, 0.55))
-        shine.zPosition = 5.61
-
-        // Ice blocks: rows, with joints that don't line up from one row to the next
-        let blocks = SKNode()
-        blocks.zPosition = 5.62
-        let rows = 5
-        for k in 0..<rows {
-            let yb = base + ry * CGFloat(k) / CGFloat(rows)
-            let yt = base + ry * CGFloat(k + 1) / CGFloat(rows)
-            if k > 0 {
-                let hw = halfWidth(yb, rx, ry, base)
-                L.stroke(blocks, L.line(CGPoint(x: cx - hw, y: yb), CGPoint(x: cx + hw, y: yb)), iceLine, 1.2)
-            }
-            let hw = halfWidth(yt, rx, ry, base)
-            let n = max(2, rows + 1 - k)
-            for j in 1..<n {
-                let f = (CGFloat(j) + (k % 2 == 0 ? 0 : 0.5)) / CGFloat(n)
-                guard f < 1 else { continue }
-                let x = cx - hw + 2 * hw * f
-                L.stroke(blocks, L.line(CGPoint(x: x, y: yb + 1), CGPoint(x: x, y: yt - 1)), iceLine, 1.2)
-            }
-        }
-        node.addChild(blocks)
-
-        // Snow on top
-        let cap = L.oval(node, CGRect(x: cx - 42, y: base + ry - 12, width: 74, height: 20), L.white)
-        cap.zPosition = 5.65
-        L.dot(node, cx + 26, base + ry - 9, 9, L.white).zPosition = 5.65
-
-        // Entrance tunnel facing the yard, with a dark doorway and a flickering warm glow inside
-        let tx = iglooX + 6, trx: CGFloat = 40, tryy: CGFloat = 52
-        let tunnel = L.fill(node, dome(tx, base, trx, tryy), iceFill, outline: iceLine, width: 2)
-        tunnel.zPosition = 5.7
-        for y in [base + tryy * 0.4, base + tryy * 0.75] {
-            let hw = halfWidth(y, trx, tryy, base)
-            L.stroke(node, L.line(CGPoint(x: tx - hw, y: y), CGPoint(x: tx + hw, y: y)), iceLine, 1.2).zPosition = 5.71
-        }
-        let door = L.fill(node, dome(tx - 8, base, 20, 34), L.rgb(0.10, 0.12, 0.22))
-        door.zPosition = 5.72
-        let glow = L.fill(node, dome(tx - 8, base, 14, 24), warm)
-        glow.zPosition = 5.73
-        glow.run(.repeatForever(.sequence([
-            .fadeAlpha(to: 0.55, duration: 0.18), .fadeAlpha(to: 0.85, duration: 0.25),
-            .fadeAlpha(to: 0.65, duration: 0.12), .fadeAlpha(to: 0.9, duration: 0.3),
-        ])))
-
-        // Icicles along the tunnel
-        for k in 0..<5 {
-            let a = CGFloat.pi * (0.62 + 0.07 * CGFloat(k))
-            let x = tx + cos(a) * trx, y = base + sin(a) * tryy
-            let len = CGFloat([7, 11, 6, 9, 5][k])
-            L.fill(node, L.poly([CGPoint(x: x - 2.2, y: y + 1), CGPoint(x: x + 2.2, y: y + 1), CGPoint(x: x, y: y - len)]),
-                   L.rgb(0.80, 0.90, 1.0, 0.9)).zPosition = 5.74
-        }
-
-        // A string of fairy lights over the dome
-        let lights = SKNode()
-        lights.zPosition = 5.75
-        let colors = LightString.colors
-        var wire: [CGPoint] = []
-        for k in 0...20 {
-            let a = CGFloat.pi * (0.12 + 0.76 * CGFloat(k) / 20)
-            wire.append(CGPoint(x: cx + cos(a) * rx * 0.86, y: base + sin(a) * ry * 0.8 - 3 * sin(CGFloat(k) * .pi / 2.5)))
-        }
-        L.stroke(lights, L.poly(wire, closed: false), L.rgb(0.08, 0.2, 0.1, 0.9), 1.2)
-        for k in stride(from: 1, to: 20, by: 2) {
-            let b = L.dot(lights, wire[k].x, wire[k].y - 3, 3, colors[(k / 2) % colors.count])
-            let halo = L.dot(lights, wire[k].x, wire[k].y - 3, 7, colors[(k / 2) % colors.count].withAlphaComponent(0.25))
-            L.twinkle(b, 0.6)
-            L.twinkle(halo, 0.6)
-        }
-        node.addChild(lights)
-
-        // A little flag on top
-        let pole = SKNode()
-        pole.position = CGPoint(x: cx + 8, y: base + ry - 2)
-        pole.zPosition = 5.66
-        L.stroke(pole, L.line(.zero, CGPoint(x: 0, y: 34)), L.rgb(0.45, 0.32, 0.2), 1.6)
-        let flag = SKNode()
-        flag.position = CGPoint(x: 0, y: 34)
-        L.fill(flag, L.poly([.zero, CGPoint(x: 22, y: -6), CGPoint(x: 0, y: -12)]), L.rgb(0.85, 0.15, 0.2))
-        pole.addChild(flag)
-        L.forever(flag, [.scaleX(to: 0.75, duration: 0.45), .scaleX(to: 1, duration: 0.45)])
-        node.addChild(pole)
-
-        world.addChild(node)
-        iglooNode = node
-
-        let yard = Pile(minX: yardX, topY: yardTop, width: yardW, maxH: 12, parent: world)
-        if oldSnow.count == yard.count {      // same size as before: keep the snow that had piled up
-            yard.h = zip(oldSnow, yard.caps).map { min($0, $1) }
-            yard.dirty = true
-        }
-        iglooPile = yard
-        for b in residents {
-            if let old = oldYardX { b.x += yard.minX - old }   // the igloo moved: its snowmen move with it
-            b.pile = yard
-            land(b, on: yard)
-        }
-    }
-
     // MARK: Dragging & snowmen
 
     /// The overlay normally lets every click through. Only while the mouse is over a snowball (or dragging one)
@@ -3265,7 +3077,6 @@ final class SnowScene: SKScene {
             guard let p = b.pile, abs(m.x - b.x) < b.r + 8 else { continue }
             if m.y >= p.topY - 6 && m.y <= p.topY + 2 * b.r + 8 { return p }
         }
-        if let y = iglooPile, mouseOver(y, m) { return y }
         if let d = dockPile, mouseOver(d, m) { return d }
         if let dr = dockRect, dr.contains(m) { return nil }
         for item in order {
@@ -3447,7 +3258,6 @@ final class SnowScene: SKScene {
             let s = p.surface(c)
             return top >= s && bottom < s
         }
-        if let y = iglooPile, crosses(y) { return y }
         if let d = dockPile, crosses(d) { return d }
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
@@ -3561,7 +3371,6 @@ final class SnowScene: SKScene {
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
-        iglooPile?.redraw()
     }
 
     func updateDock() {
@@ -3615,7 +3424,6 @@ final class SnowScene: SKScene {
             dockPile = Pile(minX: r.minX, topY: r.maxY + Cfg.dockTopOffset, width: r.width,
                             maxH: Cfg.dockPileMax, parent: world)
         }
-        buildIgloo()                         // the igloo stands on the Dock, so it follows it
     }
 
     // Parts of a window top hidden behind a front window get no snow and aren't drawn
@@ -3678,14 +3486,6 @@ final class SnowScene: SKScene {
                 gone = true
             }
             if !gone && p.y < prevY {
-                // The igloo yard sits on the Dock, in front of everything: check it first
-                if !gone, let y = iglooPile, let c = y.col(at: p.x) {
-                    let s = y.surface(c)
-                    if prevY >= s && p.y < s {
-                        y.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.14)
-                        gone = true
-                    }
-                }
                 // The Dock is always in front of every window
                 if !gone, let d = dockPile, let c = d.col(at: p.x),
                    !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
@@ -3755,7 +3555,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var statusItem: NSStatusItem!
     var pauseItem: NSMenuItem!
     var lightsItem: NSMenuItem!
-    var iglooItem: NSMenuItem!
     var elfItem: NSMenuItem!
     var amountItems: [NSMenuItem] = []
     var userPaused = false          // paused from the menu (SpriteKit's own isPaused also changes on sleep, so we can't rely on it)
@@ -3944,11 +3743,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lightsItem.state = UserDefaults.standard.bool(forKey: "fairyLights") ? .on : .off
         menu.addItem(lightsItem)
 
-        iglooItem = NSMenuItem(title: "Igloo", action: #selector(toggleIgloo), keyEquivalent: "i")
-        iglooItem.target = self
-        iglooItem.state = ((UserDefaults.standard.object(forKey: "igloo") as? Bool) ?? true) ? .on : .off
-        menu.addItem(iglooItem)
-
         elfItem = NSMenuItem(title: "Snow-Shoveling Elf", action: #selector(toggleElf), keyEquivalent: "e")
         elfItem.target = self
         elfItem.state = ((UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true) ? .on : .off
@@ -4008,7 +3802,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🖐️  Carry it: hold the left mouse button on a snowball and drag
         ⛄  Build a snowman: stack three snowballs
         🧤  Move a snowman: drag any part of it (hold ⌥ Option to take it apart)
-        🏠  Keep it safe: snowmen in front of the igloo stay put
         🧝  Meet the elf: he keeps the snow away from the clock. Poke him, or bury him in snow!
         🪟  Make snow fly: drag a window
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
@@ -4031,12 +3824,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let on = elfItem.state != .on
         for s in scenes { s.setElf(on) }
         elfItem.state = on ? .on : .off
-    }
-
-    @objc func toggleIgloo() {
-        let on = iglooItem.state != .on
-        for s in scenes { s.setIgloo(on) }
-        iglooItem.state = on ? .on : .off
     }
 
     @objc func screensChanged() {
