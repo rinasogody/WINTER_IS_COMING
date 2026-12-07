@@ -3483,25 +3483,11 @@ final class SnowScene: SKScene {
         talk.run(.sequence([.wait(forDuration: start + 0.2), .removeFromParent()]))
     }
 
-    /// Poked or picked up: a snowman always has something to say about it. Sometimes it repeats what it
-    /// said when it was built (it clearly thinks you weren't listening), otherwise it complains.
+    /// Poked or picked up: a snowman always has one thing to say about it, in its role's voice
     func snowmanPoked(_ head: Snowball) {
         let who = head.name.map { "\($0): " } ?? ""
-        if !head.said.isEmpty, Int.random(in: 0..<3) == 0 {
-            snowmanSay(head, [who + SnowScene.repeatIntros.randomElement()!] + head.said)
-        } else {
-            snowmanSay(head, [who + SnowScene.pokeLine(for: head.name ?? "")])
-        }
+        snowmanSay(head, [who + SnowScene.pokeLine(for: head.name ?? "")])
     }
-
-    static let repeatIntros = [
-        "As I was saying, before you so rudely grabbed me:",
-        "Fine. I'll repeat myself. Like your code does.",
-        "Again, slower, for the people in the back:",
-        "Ctrl+Z won't help you. Here it is again:",
-        "Did you not read the logs? Again:",
-        "Replaying the last message. No, there's no unsubscribe:",
-    ]
 
     static let pickedUpLines = [
         "Hands are WARM. Hands are WARM!",
@@ -4541,6 +4527,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        print("❄︎ WinterIsComing started (snowmen speak in their role's voice)")
         UserDefaults.standard.register(defaults: ["frost": true, "fights": true])
         buildWindows()
 
