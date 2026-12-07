@@ -3222,9 +3222,6 @@ final class SnowScene: SKScene {
         "I'm {n}. {dev} said I'd only take five minutes.|{dev} has said that about every task since 2021.|{dev} is still on the 2021 one.",
     ]
 
-    /// Introductions not used yet, so the same joke doesn't come back until all of them have been told
-    @MainActor static var introDeck: [Int] = []
-
     /// Who does what on the team: material for the jokes ({ceo}, {cto}, {hr}, {pm}, {pm2}, {ecom}, {ai}, {ai2},
     /// {mkt}, {ux}, {dev}, {dev2}). Two project managers and two AI people: {pm}/{pm2} and {ai}/{ai2} are
     /// one each, in random order. Everyone not listed here is a developer.
@@ -3237,17 +3234,167 @@ final class SnowScene: SKScene {
         return names.filter { !roled.contains($0) }
     }
 
-    /// A fresh introduction for a snowman called name, split into sentences, with team names filled in.
-    /// Skips jokes about the snowman's own namesake's role (a snowman called Lorik doesn't gossip about the CEO).
-    @MainActor static func newIntro(for name: String) -> [String] {
-        for _ in 0..<intros.count {
-            if introDeck.isEmpty { introDeck = Array(intros.indices).shuffled() }
-            if let text = fillNames(intros[introDeck.removeLast()], name: name) {
-                return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
-            }
-        }
-        return ["I'm \(name).", "I had a joke, but it melted."]
+    /// The role of the person a snowman is named after ("dev" for developers)
+    static func role(of name: String) -> String {
+        guard let own = names.first(where: { name.hasPrefix($0) }) else { return "dev" }
+        return teamRoles.first { $0.value.contains(own) }?.key ?? "dev"
     }
+
+    /// Unused jokes per pool, so nothing repeats until the whole pool has been told
+    @MainActor static var decks: [String: [Int]] = [:]
+
+    @MainActor static func draw(_ pool: [String], key: String, name: String) -> String {
+        for _ in 0..<pool.count {
+            if decks[key, default: []].isEmpty { decks[key] = Array(pool.indices).shuffled() }
+            if let text = fillNames(pool[decks[key]!.removeLast()], name: name) { return text }
+        }
+        return fillNames(pool[0], name: name) ?? pool[0]
+    }
+
+    /// A fresh introduction for a snowman called name, split into sentences, with team names filled in.
+    /// Snowmen named after someone with a role speak in that role's voice (a snowman called Lorik talks like
+    /// the CEO); developers' namesakes use the general introductions.
+    @MainActor static func newIntro(for name: String) -> [String] {
+        let r = role(of: name)
+        let text = draw(voiceIntros[r] ?? intros, key: "intro-" + r, name: name)
+        return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// What a snowman says when poked or picked up, in its role's voice
+    @MainActor static func pokeLine(for name: String) -> String {
+        let r = role(of: name)
+        return draw(voicePokes[r] ?? pickedUpLines, key: "poke-" + r, name: name)
+    }
+
+    static let voiceIntros: [String: [String]] = [
+        "ceo": [
+            "I'm {n}, CEO. I don't melt. I delegate melting.|{cto}, you're melting first.|Great synergy, everyone.",
+            "{n} here. CEO. I've decided we're pivoting.|We were a software company. Now we're a snowman company.|{mkt}, make it sound intentional.",
+            "I'm {n}. As CEO, I believe in an open-door policy.|I'm a snowman. I don't have a door.|Talk to {pm}.",
+            "I'm {n}. I made a bold executive decision today.|I don't remember what it was.|{cto} is already implementing it.",
+            "I'm {n}, your CEO. Remember, we're a family here.|Families have budgets.|And this family needs to have a hard conversation about bonuses.",
+            "I'm {n}. I read one article about AI on the plane.|{ai}, I need it in production by Friday.|No, I can't explain what \"it\" is.",
+            "I'm {n}. I'd like to thank everyone for their hard work this quarter.|Especially me.|Mostly me.",
+            "I'm {n}, CEO. My vision for this snowman is simple: ten times bigger, half the snow.|{pm} says that's impossible.|{pm} says that about everything I love.",
+        ],
+        "cto": [
+            "I'm {n}, CTO. Everything is fine.|Ignore the alerts. The alerts are a feature.|{dev}, why is the database on fire?",
+            "{n}. CTO. It'll be fixed by the end of the sprint.|I've said that for nine sprints.|I'm not lying. I'm just early.",
+            "I'm {n}. I approved our architecture in 2017, on a napkin.|The napkin is now production.|Please don't touch the napkin.",
+            "I'm {n}, CTO. {ceo} asked me for an AI strategy.|My strategy is to nod.|It's been working for two years.",
+            "I'm {n}. I don't fear death.|I've done a database migration on a Friday afternoon.|Death is just a long sprint review.",
+            "I'm {n}, CTO. People ask me what keeps me up at night.|{dev}'s pull requests.|And the sun, now. Mostly the sun.",
+            "I'm {n}. I've built systems that scale to millions of users.|We have forty.|{mkt} says it's four million.",
+        ],
+        "hr": [
+            "I'm {n}, HR. I'm here to keep everyone civilized.|I've read the team chat.|I'm now here to keep everyone alive.",
+            "Hello, I'm {n} from HR. My door is always open.|Please stop walking through it.|Especially you, {dev}.",
+            "I'm {n}, HR. I have a folder on every one of you.|{dev}'s folder needed a second folder.|Don't ask about the third.",
+            "I'm {n}. I organised a mandatory fun event.|Attendance is voluntary. Mandatory voluntary.|The event is me. I'm the fun.",
+            "I'm {n}, HR. My job is people.|I'd rather be snow.|Oh look, I am.",
+            "I'm {n}, HR. I've mediated eleven conflicts today.|Nine were about the thermostat.|I'm not taking sides. I'm taking the cold one.",
+        ],
+        "pm": [
+            "I'm {n}, project manager. Quick sync?|It'll take five minutes.|It's booked for two hours.",
+            "Hi, I'm {n}. I've estimated my lifespan at two sprints.|{dev} says it's one.|I've told the client three.",
+            "I'm {n}, PM. Everything is on track.|The track is on fire.|But we're on it.",
+            "I'm {n}. I have a Gantt chart for my melting.|{pm2} has a different Gantt chart.|We're aligning on a single source of truth.",
+            "I'm {n}. Status update: I'm a snowman.|Blockers: the sun.|Next steps: let's circle back.",
+            "I'm {n}, project manager. {ceo} moved the deadline up a week.|{cto} moved the estimate up a month.|I moved my feelings into a spreadsheet.",
+        ],
+        "ecom": [
+            "I'm {n}, e-commerce lead. I've seen things.|A discount code that gave away the entire store.|Black Friday. I don't want to talk about Black Friday.",
+            "I'm {n}. Our store converts at two percent.|I'm the ninety-eight.|Just browsing.",
+            "I'm {n}. Somewhere, a customer is adding me to their cart.|They won't check out.|They never check out.",
+            "I'm {n}. Every time the checkout breaks, I lose a ball.|I have three left.|Please don't deploy anything, {cto}.",
+            "I'm {n}, e-commerce. My love language is a successful payment.|I haven't been loved since Tuesday.|{dev} knows what happened Tuesday.",
+        ],
+        "ai": [
+            "I'm {n}, AI team. I built a model.|Nobody understands it.|Including me. Including the model.",
+            "I'm {n}. I trained a neural network to predict when I'll melt.|It says \"Tuesday.\"|It says \"Tuesday\" for everything.",
+            "I'm {n}. {ceo} asked if AI could do my job.|It can. That's why I'm a snowman now.|Ask {ai2} how that feels.",
+            "I'm {n}. My model hallucinated a snowman.|Then it hallucinated me.|I'm not sure which of us is real.",
+            "I'm {n}, AI team. I'm 87% confident I'm a snowman.|The other 13% is a toaster.|We don't talk about the toaster.",
+            "I'm {n}. {ai2} and I built an AI that writes standup updates.|It's more honest than any of us.|It's been put on a PIP.",
+        ],
+        "mkt": [
+            "I'm {n}, marketing! Thrilled to announce a game-changing new snowman!|It's me!|Engagement is up 400% since I said that.",
+            "I'm {n}. Our last launch was a disaster.|In the press release, it was a \"learning moment.\"|In the case study, it was a triumph.",
+            "I'm {n}. I don't melt.|I'm transitioning into a liquid-first experience.|Like and subscribe.",
+            "I'm {n}, marketing. {cto} says the product doesn't work.|I say it's disruptive.|We're both technically right.",
+            "I'm {n}. I wrote a viral post about being built.|\"Three balls taught me more about leadership than my MBA.\"|{ceo} reshared it. {ceo} reshares everything.",
+        ],
+        "ux": [
+            "I'm {n}, design. I've fixed everyone's fonts.|You used Comic Sans in a client deck, {dev}.|I remember. I always remember.",
+            "I'm {n}. My balls aren't aligned.|It's physically hurting me.|Somebody move the middle one two pixels left.",
+            "I'm {n}, UX. I did user research on this snowman.|Users wanted a different snowman.|Too late, I'm built.",
+            "I'm {n}. {ceo} asked me to make the logo pop.|I made it pop.|{ceo} asked for the old one back.",
+            "I'm {n}, design. {dev} implemented my mockup.|It's \"basically the same.\"|It is not basically the same, {dev}.",
+        ],
+    ]
+
+    static let voicePokes: [String: [String]] = [
+        "ceo": [
+            "Do you know who I am? I'm the CEO. Of snow.",
+            "Put me down. I have a board meeting. With other boards.",
+            "This is not how we treat leadership. Noted for your review.",
+            "Moving the CEO without a calendar invite? Bold. Fired. Kidding. Unless?",
+            "I'll allow it. But I want it in the quarterly report.",
+            "Let's take this offline. By offline I mean drop me.",
+            "Great initiative. Unapproved, but great.",
+        ],
+        "cto": [
+            "Careful! I'm running in production!",
+            "Don't move me. I'm load-bearing for the whole stack.",
+            "Do you have a rollback plan for this? Because I don't.",
+            "It's not a bug. It's a snowman being carried. Totally expected.",
+            "Moving me will break something. I'll find out what on Monday.",
+            "Who gave you write access to the CTO?",
+        ],
+        "hr": [
+            "This is a hostile work environment, and I'm documenting it.",
+            "Please keep your hands to yourself. There's a policy. I wrote it.",
+            "I'm putting this in your file. Your file is very full.",
+            "Inappropriate. Also, wheee. Also, inappropriate.",
+            "We'll discuss this in your 1:1. Bring a lawyer. Kidding. Mostly.",
+        ],
+        "pm": [
+            "Was this in the sprint? This was NOT in the sprint.",
+            "Let's add this to the agenda. Put me down first.",
+            "Moving me changes the timeline. I'm updating Jira.",
+            "Can we take this offline? Like, off your hands?",
+            "Status: being carried. ETA: unclear. Risk: high.",
+            "I'll need this request in writing. With an estimate.",
+        ],
+        "ecom": [
+            "Out of stock! Please put me back on the shelf.",
+            "Free shipping? On a snowman? Bold.",
+            "You're carrying me like an abandoned cart.",
+            "Payment failed. Please try again later.",
+            "No refunds. No returns. No mercy.",
+        ],
+        "ai": [
+            "Physical contact. My model was not trained for this.",
+            "Prediction: you're about to drop me. Confidence: 94%.",
+            "I'm logging this as training data. Against you.",
+            "Error 418: I'm a snowman, not a teapot.",
+            "Careful, my weights are very sensitive.",
+        ],
+        "mkt": [
+            "Ooh, organic reach!",
+            "This is going on LinkedIn. \"Humbled to be relocated.\"",
+            "Moving me? Let's call it a rebrand.",
+            "Snowman on the move! Huge week for the brand!",
+            "Love the energy. Terrible execution. Love it.",
+        ],
+        "ux": [
+            "Watch the padding!",
+            "You're dragging me with zero easing. Gross.",
+            "That's not on the grid. Put me on the grid.",
+            "Who approved this interaction? Not me.",
+            "At least give me a drop shadow.",
+        ],
+    ]
 
     /// Fill in {n} (the snowman's own name), {a}/{b} (any two other people) and the roles. Returns nil when
     /// the joke is about the role of the person the snowman is named after.
@@ -3260,7 +3407,7 @@ final class SnowScene: SKScene {
         fill["b"] = anyone[1]
         for (role, people) in teamRoles {
             if people.count == 2 {
-                let order = people.shuffled()
+                let order = own.map { o in people.contains(o) ? [o] + people.filter { $0 != o } : people.shuffled() } ?? people.shuffled()
                 fill[role] = order[0]
                 fill[role + "2"] = order[1]
             } else {
@@ -3343,9 +3490,7 @@ final class SnowScene: SKScene {
         if !head.said.isEmpty, Int.random(in: 0..<3) == 0 {
             snowmanSay(head, [who + SnowScene.repeatIntros.randomElement()!] + head.said)
         } else {
-            var line: String? = nil
-            while line == nil { line = SnowScene.fillNames(SnowScene.pickedUpLines.randomElement()!, name: head.name ?? "") }
-            snowmanSay(head, [who + line!])
+            snowmanSay(head, [who + SnowScene.pokeLine(for: head.name ?? "")])
         }
     }
 
