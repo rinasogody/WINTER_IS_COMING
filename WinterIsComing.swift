@@ -26,7 +26,7 @@ enum Cfg {
     static let flakesInFront = true          // some of the smallest flakes fall in front of windows, so they can reach the Dock
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
-    static let ballMaxRadius: CGFloat = 50   // and stops growing at this size
+    static let ballMaxRadius: CGFloat = 28   // and stops growing at this size
     static let maxBalls = 20                 // oldest resting snowballs are removed beyond this (never snowmen)
     static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
     static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
