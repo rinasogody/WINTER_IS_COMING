@@ -29,6 +29,7 @@ enum Cfg {
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
     static let ballMaxRadius: CGFloat = 28   // and stops growing at this size
+    static let snowmanMeltTime: CGFloat = 25 * 60   // a snowman standing still melts away over this many seconds
     static let maxBalls = 30                 // loose snowballs beyond this are removed, smallest first (snowmen don't count)
     static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
     static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
@@ -315,6 +316,10 @@ let layers: [Layer] = [
     var look: (face: Int, outfit: Int)?   // on a snowman's head: which face and outfit it wears
     var name: String?                     // on a snowman's head: its name
     var said: [String] = []               // on a snowman's head: what it said when it was built
+    var r0: CGFloat = 0                   // size when it became part of a snowman (melting shrinks it from here)
+    var puddle: SKShapeNode?              // on a snowman's bottom ball: the meltwater around its base
+    var dripIn: CGFloat = 0               // seconds until the next drop of meltwater
+    var lastWords = false                 // on a snowman's head: has it said goodbye yet
     var carried = false          // bottom ball of a whole snowman that is being carried or falling in one piece
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
@@ -2580,6 +2585,7 @@ final class SnowScene: SKScene {
         updateMouseCapture()
         if let b = dragBall { stepDrag(b, dt) } else { updateRolling() }
         stepBalls(dt)
+        stepMelting(dt)
         stepElf(dt)
         if lightsOn {
             if lights.values.contains(where: { $0.animating(t) }) { updateLights() }   // smooth swing, every frame
@@ -3148,11 +3154,117 @@ final class SnowScene: SKScene {
         return best
     }
 
+    // MARK: Melting snowmen
+
+    /// Snowmen standing still slowly melt: their balls shrink (hat, face and outfit with them), they get
+    /// wetter and a little see-through, drops of water run off them, and a puddle spreads around their base.
+    /// Near the end they say a few last words, then collapse into the puddle, which dries up.
+    func stepMelting(_ dt: CGFloat) {
+        let bases = balls.filter { $0.below == nil && !$0.falling && !$0.dragging && !$0.carried && isSnowman($0) }
+        for b in bases {
+            let st = stack(from: b)
+            guard let head = st.last, head.r0 > 0 else { continue }
+            for x in st where x.r0 > 0 {
+                x.r = max(x.r0 * 0.3, x.r - x.r0 * 0.7 * dt / Cfg.snowmanMeltTime)
+                let f = 1 - x.r / x.r0                                   // 0 = fresh, 0.7 = gone
+                x.decor?.setScale(x.r / x.r0)
+                x.body.color = SnowmanLook.rgb(0.72, 0.84, 1.0)       // wetter, bluer snow
+                x.body.colorBlendFactor = min(0.45, f * 0.7)
+                x.body.alpha = 1 - f * 0.35
+                // A drop of meltwater runs down and falls off now and then (more often as it melts)
+                x.dripIn -= dt
+                if x.dripIn <= 0 {
+                    x.dripIn = rnd(3, 8) / CGFloat(1 + f * 4)
+                    let side: CGFloat = Bool.random() ? 1 : -1
+                    let drop = SnowmanLook.dot(world, x.x + side * x.r * rnd(0.5, 0.9), x.y - x.r * rnd(0.1, 0.5),
+                                               rnd(0.9, 1.6), SnowmanLook.rgb(0.62, 0.80, 1.0, 0.9))
+                    drop.zPosition = 6.45
+                    let fall = max(4, x.y - x.r - (b.y - b.r) + 2)
+                    drop.run(.sequence([.moveBy(x: side * 2, y: -fall, duration: Double(fall / 60) + 0.3),
+                                        .fadeOut(withDuration: 0.4), .removeFromParent()]))
+                }
+            }
+            // The puddle around its base grows as it melts
+            let f = 1 - head.r / head.r0
+            if b.puddle == nil {
+                let pd = SKShapeNode()
+                pd.fillColor = SnowmanLook.rgb(0.62, 0.78, 0.98, 0.55)
+                pd.strokeColor = SnowmanLook.rgb(0.80, 0.90, 1.0, 0.7)
+                pd.lineWidth = 0.6
+                pd.zPosition = -0.2                                     // just behind the ball
+                b.node.addChild(pd)                                     // goes wherever the snowman goes
+                b.puddle = pd
+            }
+            if let pd = b.puddle {
+                let w = b.r * (0.8 + f * 2.2), h = 2 + f * 5
+                pd.path = CGPath(ellipseIn: CGRect(x: -w, y: -h / 2, width: 2 * w, height: h), transform: nil)
+                pd.position = CGPoint(x: 0, y: -b.r + 2)
+                pd.isHidden = f < 0.04
+            }
+            // Last words, then it's gone
+            if f > 0.66 && !head.lastWords {
+                head.lastWords = true
+                let line = SnowScene.fillNames(SnowScene.lastWords.randomElement()!, name: head.name ?? "")
+                    ?? "Remember me as I was. Three balls and a carrot."
+                snowmanSay(head, [(head.name.map { "\($0): " } ?? "") + line])
+            }
+            if f >= 0.69 { collapse(b) }
+        }
+        // While a snowman is carried or falling, its puddle stays hidden (the water stays behind)
+        for b in balls where b.puddle != nil && (b.dragging || b.falling || b.carried) { b.puddle?.isHidden = true }
+    }
+
+    /// The snowman is gone: it slumps into its puddle, which slowly dries up
+    func collapse(_ b: Snowball) {
+        let st = stack(from: b)
+        for x in st {
+            x.node.run(.sequence([.group([.scaleY(to: 0.2, duration: 1.2), .moveBy(x: 0, y: -x.r, duration: 1.2),
+                                          .fadeOut(withDuration: 1.2)]), .removeFromParent()]))
+            balls.removeAll { $0 === x }
+        }
+        if let pd = b.puddle, let path = pd.path {
+            // What's left: a puddle that spreads a little more, then dries up
+            let left = SKShapeNode(path: path)
+            left.fillColor = pd.fillColor
+            left.strokeColor = pd.strokeColor
+            left.lineWidth = pd.lineWidth
+            left.position = CGPoint(x: b.x, y: b.y - b.r + 2)
+            left.zPosition = 6.3
+            left.isHidden = b.node.isHidden
+            world.addChild(left)
+            left.run(.sequence([.scaleX(to: 1.3, duration: 1.2), .wait(forDuration: 20), .fadeOut(withDuration: 10),
+                                .removeFromParent()]))
+        }
+        b.puddle = nil
+        if activeBall.map({ x in st.contains { $0 === x } }) == true { activeBall = nil }
+    }
+
+    static let lastWords = [
+        "Tell {cto}… it was never fixed.",
+        "I regret nothing. Except this job.",
+        "Delete my browser history. Please.",
+        "Tell {hr}… I quit.",
+        "Avenge me, {dev}.",
+        "It was… just… a small change…",
+        "I see a light. Oh no. It's the sun.",
+        "Put on my tombstone: 'Worked on my machine.'",
+        "Tell {pm} I won't make the deadline.",
+        "{mkt}, spin this into a success story.",
+        "Was I… a feature… or a bug?",
+        "Finally. Unsubscribed.",
+        "Logging off. Forever.",
+        "Make sure {ceo} sees this in the quarterly report.",
+        "Is this… a layoff?",
+        "{ai}, train the next one on my mistakes.",
+    ]
+
     func removeDecor(stackOf b: Snowball) {
         for x in stack(from: base(of: b)) {
             x.decor?.removeFromParent()
             x.decor = nil
             x.look = nil
+            x.puddle?.removeFromParent()
+            x.puddle = nil
         }
     }
 
@@ -3160,6 +3272,12 @@ final class SnowScene: SKScene {
     func makeSnowman(_ st: [Snowball], lookFace: Int? = nil, lookOutfit: Int? = nil) {
         let body = st[1], head = st[2]
         removeDecor(stackOf: head)
+        for x in st {
+            x.r0 = x.r                      // melting starts from here
+            x.dripIn = rnd(4, 9)
+            x.body.colorBlendFactor = 0
+        }
+        head.lastWords = false
 
         var f = lookFace ?? Int.random(in: 0..<SnowmanLook.faceCount)
         var o = lookOutfit ?? Int.random(in: 0..<SnowmanLook.outfitCount)
