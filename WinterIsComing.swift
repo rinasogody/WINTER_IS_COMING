@@ -2896,9 +2896,19 @@ final class SnowScene: SKScene {
     func updateMouseCapture() {
         guard let w = view?.window else { return }
         let m = mouse()
-        let capture = dragBall != nil || ballAt(m) != nil || frostAt(m) != nil || elfAt(m) != nil
+        let overBall = ballAt(m) != nil
+        let capture = dragBall != nil || overBall || frostAt(m) != nil || elfAt(m) != nil
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
+        // Over the menu bar, clicks go to the menu bar, not to us. A thin catcher window sits above the
+        // menu bar and takes the click only while the mouse is right over a snowball.
+        if let c = catcher {
+            let take = dragBall == nil && overBall && c.frame.contains(NSEvent.mouseLocation)
+            if c.ignoresMouseEvents == take { c.ignoresMouseEvents = !take }
+        }
     }
+
+    /// The window above the menu bar that catches clicks on snowballs sitting behind the menu bar
+    weak var catcher: NSPanel?
 
     /// The visible, resting snowball under a point (top of a stack first)
     func ballAt(_ m: CGPoint) -> Snowball? {
@@ -2946,14 +2956,18 @@ final class SnowScene: SKScene {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let m = event.location(in: self)
+        grab(at: event.location(in: self), takeApart: event.modifierFlags.contains(.option))
+    }
+
+    /// Click at m: grab the snowball (or snowman) there, poke the elf, or shatter the frost
+    func grab(at m: CGPoint, takeApart: Bool) {
         // A snowball under the cursor always wins: you grab it, even if the elf is standing right there
         guard let grabbed = ballAt(m) else {
             if let e = elfAt(m) { pokeElf(e, at: m) } else if let s = frostAt(m) { shatter(s, from: m) }
             return
         }
         var b = grabbed
-        if isSnowman(base(of: grabbed)) && !event.modifierFlags.contains(.option) {
+        if isSnowman(base(of: grabbed)) && !takeApart {
             // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
             b = base(of: grabbed)
             b.carried = true
@@ -4040,6 +4054,16 @@ final class SnowNet {
 }
 
 /// Lets the very first click reach the scene even though this app is never the active app
+/// Invisible strip above the menu bar: a click on a snowball there grabs it instead of opening a menu
+final class CatcherView: NSView {
+    weak var scene: SnowScene?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        guard let s = scene else { return }
+        s.grab(at: s.mouse(), takeApart: event.modifierFlags.contains(.option))
+    }
+}
+
 final class OverlaySKView: SKView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -4051,6 +4075,7 @@ final class OverlayWindow: NSPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var windows: [OverlayWindow] = []
+    var catchers: [OverlayWindow] = []    // click catchers above the menu bar, one per screen
     var scenes: [SnowScene] = []
     var statusItem: NSStatusItem!
     var pauseItem: NSMenuItem!
@@ -4117,8 +4142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// One overlay window + scene per screen (snow state resets when screens change)
     func buildWindows() {
-        for w in windows { w.orderOut(nil) }
-        windows.removeAll(); scenes.removeAll()
+        for w in windows + catchers { w.orderOut(nil) }
+        windows.removeAll(); catchers.removeAll(); scenes.removeAll()
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
         for screen in NSScreen.screens {
             // A non-activating panel can take a click (to grab a snowball) without stealing focus from your apps
@@ -4160,6 +4185,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.setFrame(screen.frame, display: true)
             if !userPaused { window.orderFrontRegardless() }
             windows.append(window); scenes.append(scene)
+
+            // A see-through strip over the menu bar, above it, to grab snowballs sitting behind the menu bar
+            let barH = max(screen.frame.maxY - screen.visibleFrame.maxY, NSStatusBar.system.thickness) + 2
+            let strip = NSRect(x: screen.frame.minX, y: screen.frame.maxY - barH, width: screen.frame.width, height: barH)
+            let catcher = OverlayWindow(contentRect: strip, styleMask: [.borderless, .nonactivatingPanel],
+                                        backing: .buffered, defer: false)
+            catcher.hidesOnDeactivate = false
+            catcher.becomesKeyOnlyIfNeeded = true
+            catcher.isOpaque = false
+            catcher.backgroundColor = .clear
+            catcher.hasShadow = false
+            catcher.ignoresMouseEvents = true
+            catcher.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            catcher.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            let cv = CatcherView(frame: NSRect(origin: .zero, size: strip.size))
+            cv.scene = scene
+            catcher.contentView = cv
+            catcher.setFrame(strip, display: false)
+            scene.catcher = catcher
+            if !userPaused { catcher.orderFrontRegardless() }
+            catchers.append(catcher)
         }
     }
 
@@ -4301,7 +4347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             s.isPaused = false                // SpriteKit pauses the scene too when the view is paused
         }
         for v in skViews { v.isPaused = false }
-        for w in windows { w.orderFrontRegardless() }
+        for w in windows + catchers { w.orderFrontRegardless() }
     }
 
     func checkRendering() {
@@ -4388,7 +4434,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if userPaused {
             for s in scenes { s.isPaused = true }
             for v in skViews { v.isPaused = true }
-            for w in windows { w.orderOut(nil) }
+            for w in windows + catchers { w.orderOut(nil) }
             pauseItem.title = "Resume Snow"
         } else {
             pauseItem.title = "Pause Snow"
