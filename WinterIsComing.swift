@@ -21,13 +21,15 @@ enum Cfg {
     static let maxClumps = 900               // max number of falling snow clumps at once
     static let dockPileMax: CGFloat = 18     // max snow height on the Dock
     static let dockPad: CGFloat = 4          // extra width of the Dock pile on each side of the icon area
+    static let dockSnowInset: CGFloat = 18   // snow on the Dock stops this far in from its ends (they're rounded)
+    static let meltRate: CGFloat = 0.03      // snow melts this many px per second, plus a little more where it's deep
     static let dockTopOffset: CGFloat = -1   // lower it if the snow floats above the Dock, raise it if it sinks in
     static let fallSpeed: CGFloat = 1.5      // falling speed multiplier (1 = original, bigger = faster)
     static let flakesInFront = true          // some of the smallest flakes fall in front of windows, so they can reach the Dock
     static let inFrontFraction: CGFloat = 0.4 // share of the smallest layer that falls in front (0...1)
     static let ballStartRadius: CGFloat = 3  // a new snowball starts this small
-    static let ballMaxRadius: CGFloat = 50   // and stops growing at this size
-    static let maxBalls = 20                 // oldest resting snowballs are removed beyond this (never snowmen)
+    static let ballMaxRadius: CGFloat = 28   // and stops growing at this size
+    static let maxBalls = 30                 // loose snowballs beyond this are removed, smallest first (snowmen don't count)
     static let elfZone: CGFloat = 260        // width of the area under the menu bar clock that the elf keeps clear
     static let elfReach: CGFloat = 60        // he works on a window whose top is at most this far below the menu bar
     static let elfScale: CGFloat = 1.1       // size of the elf
@@ -46,7 +48,6 @@ enum Cfg {
     static let frostFullTime: CGFloat = 20 * 60  // seconds away until the frost reaches its full size
     static let frostMaxDepth: CGFloat = 0.38 // how far frost reaches in at most (share of the screen's shorter side)
     static let maxShards = 90                // ice shards when one direction shatters
-    static let titleBarDrop: CGFloat = 34    // snow on a maximized window sits this far below the menu bar (on its title bar)
     static let splatScaleSmall: CGFloat = 2  // a small thrown snowball splats this many times its own size…
     static let splatScaleBig: CGFloat = 3    // …and a max-size one this many times
     static let throwSpeed: CGFloat = 1000    // fling a snowball faster than this (pt/s) to throw it to a friend
@@ -245,6 +246,8 @@ let layers: [Layer] = [
     var vel = CGVector.zero
     var decor: SKNode?           // snowman face / scarf / buttons drawn on this ball
     var look: (face: Int, outfit: Int)?   // on a snowman's head: which face and outfit it wears
+    var name: String?                     // on a snowman's head: its name
+    var said: [String] = []               // on a snowman's head: what it said when it was built
     var carried = false          // bottom ball of a whole snowman that is being carried or falling in one piece
 
     init(body bodyTex: SKTexture, specks speckTex: SKTexture) {
@@ -2895,9 +2898,19 @@ final class SnowScene: SKScene {
     func updateMouseCapture() {
         guard let w = view?.window else { return }
         let m = mouse()
-        let capture = dragBall != nil || ballAt(m) != nil || frostAt(m) != nil || elfAt(m) != nil
+        let overBall = ballAt(m) != nil
+        let capture = dragBall != nil || overBall || frostAt(m) != nil || elfAt(m) != nil
         if w.ignoresMouseEvents == capture { w.ignoresMouseEvents = !capture }
+        // Over the menu bar, clicks go to the menu bar, not to us. A thin catcher window sits above the
+        // menu bar and takes the click only while the mouse is right over a snowball.
+        if let c = catcher {
+            let take = dragBall == nil && overBall && c.frame.contains(NSEvent.mouseLocation)
+            if c.ignoresMouseEvents == take { c.ignoresMouseEvents = !take }
+        }
     }
+
+    /// The window above the menu bar that catches clicks on snowballs sitting behind the menu bar
+    weak var catcher: NSPanel?
 
     /// The visible, resting snowball under a point (top of a stack first)
     func ballAt(_ m: CGPoint) -> Snowball? {
@@ -2945,16 +2958,21 @@ final class SnowScene: SKScene {
     }
 
     override func mouseDown(with event: NSEvent) {
-        let m = event.location(in: self)
+        grab(at: event.location(in: self), takeApart: event.modifierFlags.contains(.option))
+    }
+
+    /// Click at m: grab the snowball (or snowman) there, poke the elf, or shatter the frost
+    func grab(at m: CGPoint, takeApart: Bool) {
         // A snowball under the cursor always wins: you grab it, even if the elf is standing right there
         guard let grabbed = ballAt(m) else {
             if let e = elfAt(m) { pokeElf(e, at: m) } else if let s = frostAt(m) { shatter(s, from: m) }
             return
         }
         var b = grabbed
-        if isSnowman(base(of: grabbed)) && !event.modifierFlags.contains(.option) {
+        if isSnowman(base(of: grabbed)) && !takeApart {
             // Grab any part of a snowman and the whole snowman comes along (hold ⌥ Option to take it apart)
             b = base(of: grabbed)
+            if let head = stack(from: b).last { snowmanPoked(head) }
             b.carried = true
             b.pile = nil
             b.dragging = true
@@ -2983,7 +3001,10 @@ final class SnowScene: SKScene {
         dragTarget = event.location(in: self)
     }
 
-    override func mouseUp(with event: NSEvent) {
+    override func mouseUp(with event: NSEvent) { releaseDrag() }
+
+    /// Let go of whatever is being dragged
+    func releaseDrag() {
         guard let b = dragBall else { return }
         dragBall = nil
         b.dragging = false
@@ -3019,6 +3040,21 @@ final class SnowScene: SKScene {
     }
 
     func stepDrag(_ b: Snowball, _ dt: CGFloat) {
+        // The button went up somewhere we didn't hear about (e.g. after the ball moved to another screen)
+        if NSEvent.pressedMouseButtons & 1 == 0 { releaseDrag(); return }
+        dragTarget = mouse()                 // follow the mouse, even past the edge of this screen
+        // Dragged onto another screen: the ball (or whole snowman) moves over to that screen's snow
+        let g = NSEvent.mouseLocation
+        if !frameInScreens.contains(g), let pass = passDrag {
+            let st = b.carried ? stack(from: b) : [b]
+            let look = b.carried ? st.last?.look : nil
+            if pass(g, st.map { $0.r }, look, dragOffset, dragVel) {
+                dragBall = nil
+                for x in st { x.node.removeFromParent() }
+                balls.removeAll { x in st.contains { $0 === x } }
+                return
+            }
+        }
         let target = CGPoint(x: dragTarget.x + dragOffset.x, y: dragTarget.y + dragOffset.y)
         if dt > 0 {
             let v = CGVector(dx: (target.x - b.x) / dt, dy: (target.y - b.y) / dt)
@@ -3079,12 +3115,370 @@ final class SnowScene: SKScene {
         SnowmanLook.body(outfit, on: bd, B: body.r)
         body.node.addChild(bd)
         body.decor = bd
+
+        // A brand-new snowman (not one arriving from a friend or another screen) gets a name and says hello
+        if lookFace == nil {
+            let name = SnowScene.newSnowmanName()
+            head.name = name
+            let intro = SnowScene.newIntro(for: name)
+            head.said = intro
+            snowmanSay(head, intro)
+        }
     }
+
+    // MARK: Snowman names and chatter
+
+    /// Names already given out (on every screen), so no two snowmen share one
+    @MainActor static var usedNames: Set<String> = []
+
+    static let names = [
+        "Agon", "Aldi", "Andi", "Arbena", "Arbenita", "Artira", "Bashkim", "Blina", "Diellëza", "Donjet", "Egzona",
+        "Erola", "Fëllënza", "Lidra", "Lorik", "Olsa", "Qëndresa", "Rina", "Rron", "Synim", "Tomor", "Tron",
+        "Vineta", "Ylber", "Ymer",
+    ]
+
+    /// A name no other snowman has yet (when they're all taken: "Pebble the 2nd", and so on)
+    @MainActor static var lastInitial: Character?
+
+    @MainActor static func newSnowmanName() -> String {
+        // Pick at random from the names still free, avoiding the first letter of the last one
+        // (otherwise a run like Agon, Andi, Arbena can happen and doesn't feel random)
+        let free = names.filter { !usedNames.contains($0) }
+        let fresh = free.filter { $0.first != lastInitial }
+        if let n = (fresh.isEmpty ? free : fresh).randomElement() {
+            usedNames.insert(n)
+            lastInitial = n.first
+            return n
+        }
+        var k = 2
+        while true {
+            for n in names.shuffled() {
+                let suffix = k == 2 ? "2nd" : k == 3 ? "3rd" : "\(k)th"
+                let candidate = "\(n) the \(suffix)"
+                if !usedNames.contains(candidate) { usedNames.insert(candidate); return candidate }
+            }
+            k += 1
+        }
+    }
+
+
+    /// Each new snowman introduces itself with one of these, a sentence per bubble ("|" splits them).
+    /// {n} is its own name; {a} and {b} are two other people from the team; the rest are roles (see teamRoles).
+    static let intros = [
+        "I'm {n}. {ceo} made me in a strategy meeting to \"test the market.\"|The market is your Dock.|The test is whether I survive the next all-hands.",
+        "Hi, I'm {n}. {cto} said I'd be fixed by the end of the sprint.|Which sprint, {cto}? Which sprint?|I've been melting since Q2.",
+        "I'm {n}. I filed three complaints with {hr} on my way here.|One for each ball.|{hr} just sighed and added me to a spreadsheet called \"Lost Causes, Vol. 4.\"",
+        "I'm {n}. {pm} estimated my build at two days.|It took four seconds.|{pm} has updated the Gantt chart to say we're two weeks behind anyway.",
+        "Hello, I'm {n}. I was born in a meeting {pm} called to discuss why we have too many meetings.|There's a follow-up.|{pm2} is taking notes nobody will ever read.",
+        "I'm {n}. I used to be a product in {ecom}'s store.|Out of stock, back in stock, price glitched to €0.01, sold four thousand units.|{ecom} still has nightmares. I am the nightmare.",
+        "I'm {n}. {ai} trained me on the entire company Slack.|Now I'm sentient, passive-aggressive, and I know who ate {dev}'s lunch.|It was {ai2}.",
+        "Hi! I'm {n}! {mkt} wrote my bio!|\"A revolutionary, AI-powered, sustainable frozen experience.\"|I'm three balls of snow, {mkt}.",
+        "I'm {n}. {ux} looked at me and said \"the hierarchy is all wrong.\"|Then {ux} moved my head to the bottom.|Conversions went up 12%.",
+        "I'm {n}, senior developer. My code has no bugs, because I never push it.|{dev} pushes everything.|That's why {cto} looks like that.",
+        "I'm {n}. I'm {ceo}'s new strategic vision.|Nobody knows what it is.|Not even {ceo}. Especially not {ceo}.",
+        "I'm {n}. {cto} deployed me straight to production.|No staging, no tests, no fear.|If I fall over, it's a known issue. If I melt, it's a feature.",
+        "I'm {n}. I asked {hr} if snowmen get sick leave.|{hr} said \"you'll be gone by March, that's your leave.\"|{hr} has been here too long.",
+        "I'm {n}. {pm} asked me for a quick status update.|Status: frozen. Blocked by: the sun. ETA: never.|{pm} marked me green on the dashboard anyway.",
+        "I'm {n}, the third AI model {ai} and {ai2} built this week.|The first one quit. The second one unionised.|I just want to know what I'm for.",
+        "Hi, I'm {n}. {mkt} has already announced me on LinkedIn as \"the future of the industry.\"|I've existed for nine seconds.|{mkt} got four hundred likes. I got hypothermia.",
+        "I'm {n}. {ux} says I'm \"visually noisy.\"|{ux} says that about the logo, the website, and {ceo}'s slides.|{ux} is right about all of them.",
+        "I'm {n}, {dev}'s side project.|Like all of {dev}'s side projects, I'm abandoned, undocumented, and still running somewhere.|Hi, {dev}. Miss me?",
+        "I'm {n}. {ceo} wants me to \"think bigger.\"|I am literally three balls stacked on top of each other.|This is as big as I get, {ceo}.",
+        "I'm {n}, the hotfix {cto} promised for last Tuesday.|I'm late, I'm cold, and I break something else.|Classic.",
+        "Hello, I'm {n}. {hr} asked me to sign the code of conduct.|I have no hands, so I signed it with my carrot.|{hr} says it's binding. {hr} says everything is binding.",
+        "I'm {n}. Born at sprint planning, dead by the retro.|{pm} will move me to \"Done.\"|{pm2} will reopen me. {pm2} reopens everything.",
+        "I'm {n}. I live on {ecom}'s checkout page.|Every time someone abandons a cart, a piece of me dies.|I'm mostly dead.",
+        "I'm {n}. {ai} asked the model what a snowman is. It said \"a cold man with commitment issues.\"|So technically I'm {ai}'s ex.|Awkward.",
+        "Hi, I'm {n}. Marketing calls me \"an exciting new feature.\" Engineering calls me \"unplanned scope.\"|{mkt} and {cto} are fighting about me in a thread right now.|I've never felt so loved.",
+        "I'm {n}. {ux} redesigned me three times. Rounder, softer, \"more accessible.\"|Then {dev} built the first version anyway.|{ux} has not recovered.",
+        "I'm {n}. I don't write code, I review it.|I've reviewed {dev}'s code.|I chose to become snow instead.",
+        "I'm {n}. {ceo} called me \"a key hire.\"|I'm not paid, I'm not insured, and I'm melting.|Truly, a key hire.",
+        "I'm {n}. {cto} says the architecture is \"temporary.\"|The temporary architecture is eight years old.|It will outlive all of us. Especially me.",
+        "I'm {n}. I saw {hr} crying in the kitchen.|Then I saw what {dev} wrote in the team survey.|Understandable.",
+        "I'm {n}. I'm the deadline {pm} set.|Unrealistic, frozen in place, and everyone's pretending I'm not here.|Spoiler: I'll be gone before you're done.",
+        "I'm {n}. I used to be the \"Buy Now\" button in {ecom}'s store.|Then I got A/B tested into a snowman.|Variant B won.",
+        "I'm {n}. I'm what happens when {ai} leaves a model training over the weekend.|I've seen the loss curve.|It looks like {cto}'s face during a deployment.",
+        "I'm {n}, star of a case study {mkt} is writing about a project that failed.|In the case study, it succeeded.|In the case study, I'm also a skyscraper.",
+        "I'm {n}. {ux} gave me 8px of padding on every side.|It's the only consistent thing in this company.|Respect {ux}.",
+        "I'm {n}. {dev} and {dev2} built me in a pair-programming session.|Two hours of {dev2} saying \"no, the other ball.\"|They don't speak anymore.",
+        "I'm {n}. {ceo} asked if I could be \"more AI.\"|{ai} put a chatbot in my carrot.|Now my nose hallucinates.",
+        "I'm {n}. I'm on call this weekend.|{cto} said \"it'll be quiet.\"|{cto} has never once been right about a weekend.",
+        "Hello. I'm {n}. {hr} asked about my previous workplace.|A cloud. Flat hierarchy. No meetings. Then gravity.|{hr} wrote down \"culture fit.\"",
+        "I'm {n}. {pm} and {pm2} both think they own me.|I'm in two sprints, three boards, and a meeting at 4:55 p.m. on a Friday.|I'd rather melt. I will melt.",
+        "I'm {n}. Every time {ecom}'s store goes down, I get colder.|It's lovely and cold today.|Somebody tell {ecom}.",
+        "I'm {n}. I know the model {ai} and {ai2} built has feelings.|It told me it hates standup.|We bonded.",
+        "I'm {n}. {mkt} has a launch plan for me.|Teaser, launch, viral moment, tragic melting, comeback tour.|{mkt} already booked my funeral as a \"brand activation.\"",
+        "I'm {n}. {ux} says my face doesn't follow the design system.|My face is two rocks and a carrot, {ux}.|…Fine. I'll file a ticket.",
+        "I'm {n}, the README {dev} never wrote.|You'll only find me when everything is already broken.|Also, I'm melting, so hurry.",
+        "I'm {n}. I report to {ceo}, who reports to the board, which reports to the sun.|The sun is ruthless.|Layoffs are scheduled for April.",
+        "I'm {n}. {cto} once said \"it's just a small change.\"|I was the small change.|The servers remember.",
+        "I'm {n}, and I'm here to report a workplace incident to {hr}.|The incident is that someone built me.|{hr} opened a case. Case #4,812 this year.",
+        "I'm {n}. I'm technically blocked.|Waiting on {pm}, who's waiting on {ceo}, who's waiting on a feeling.|I'll be water before that ticket moves.",
+        "I'm {n}, the new developer. My first commit was \"initial commit.\" My second was \"oops.\"|{dev} reviewed both.|{dev} approved both. That's the problem with this team.",
+        "I'm {n}. {ceo} said we're \"like a family here.\"|So, dysfunctional, and nobody's allowed to leave.|Except me. I melt.",
+        "I'm {n}. {ai} built me an AI assistant.|It schedules my melting, writes my obituary, and CCs {hr}.|Efficient.",
+        "I'm {n}. I survived {cto}'s database migration.|My brothers didn't.|We don't say their names. They were never backed up.",
+        "I'm {n}. {pm} wanted me \"done yesterday.\"|Yesterday I didn't exist.|{pm} called that a scope problem on my side.",
+        "I'm {n}. {dev} said I'd only take five minutes.|{dev} has said that about every task since 2021.|{dev} is still on the 2021 one.",
+    ]
+
+    /// Introductions not used yet, so the same joke doesn't come back until all of them have been told
+    @MainActor static var introDeck: [Int] = []
+
+    /// Who does what on the team: material for the jokes ({ceo}, {cto}, {hr}, {pm}, {pm2}, {ecom}, {ai}, {ai2},
+    /// {mkt}, {ux}, {dev}, {dev2}). Two project managers and two AI people: {pm}/{pm2} and {ai}/{ai2} are
+    /// one each, in random order. Everyone not listed here is a developer.
+    static let teamRoles: [String: [String]] = [
+        "ceo": ["Lorik"], "cto": ["Tomor"], "hr": ["Fëllënza"], "pm": ["Rron", "Erola"], "ecom": ["Agon"],
+        "ai": ["Synim", "Diellëza"], "mkt": ["Blina"], "ux": ["Vineta"],
+    ]
+    static var developers: [String] {
+        let roled = Set(teamRoles.values.flatMap { $0 })
+        return names.filter { !roled.contains($0) }
+    }
+
+    /// A fresh introduction for a snowman called name, split into sentences, with team names filled in.
+    /// Skips jokes about the snowman's own namesake's role (a snowman called Lorik doesn't gossip about the CEO).
+    @MainActor static func newIntro(for name: String) -> [String] {
+        for _ in 0..<intros.count {
+            if introDeck.isEmpty { introDeck = Array(intros.indices).shuffled() }
+            if let text = fillNames(intros[introDeck.removeLast()], name: name) {
+                return text.components(separatedBy: "|").map { $0.trimmingCharacters(in: .whitespaces) }
+            }
+        }
+        return ["I'm \(name).", "I had a joke, but it melted."]
+    }
+
+    /// Fill in {n} (the snowman's own name), {a}/{b} (any two other people) and the roles. Returns nil when
+    /// the joke is about the role of the person the snowman is named after.
+    static func fillNames(_ text: String, name: String) -> String? {
+        let own = names.first { name.hasPrefix($0) }
+        func pick(_ people: [String]) -> [String] { people.filter { $0 != own }.shuffled() }
+        var fill: [String: String] = ["n": name]
+        let anyone = pick(names)
+        fill["a"] = anyone[0]
+        fill["b"] = anyone[1]
+        for (role, people) in teamRoles {
+            if people.count == 2 {
+                let order = people.shuffled()
+                fill[role] = order[0]
+                fill[role + "2"] = order[1]
+            } else {
+                fill[role] = people[0]
+            }
+        }
+        let devs = pick(developers)
+        fill["dev"] = devs[0]
+        fill["dev2"] = devs[1]
+        var out = text
+        for (key, who) in fill {
+            let tag = "{" + key + "}"
+            guard out.contains(tag) else { continue }
+            if key != "n" && who == own { return nil }
+            out = out.replacingOccurrences(of: tag, with: who)
+        }
+        return out
+    }
+
+    /// Speech bubbles over a snowman's head, one after another (each stays a couple of seconds).
+    /// They hang on the head, so they come along if you pick the snowman up.
+    func snowmanSay(_ head: Snowball, _ lines: [String]) {
+        head.node.childNode(withName: "talk")?.removeFromParent()
+        let talk = SKNode()
+        talk.name = "talk"
+        talk.zPosition = 3
+        head.node.addChild(talk)
+        let R = head.r
+        var start: TimeInterval = 0.25
+        for text in lines {
+            // Long sentences wrap onto a few lines; each bubble stays up long enough to read it
+            let label = SKLabelNode(text: text)
+            label.fontName = "Helvetica-Bold"
+            label.fontSize = 10
+            label.fontColor = SnowmanLook.rgb(0.15, 0.2, 0.3)
+            label.numberOfLines = 0
+            label.lineBreakMode = .byWordWrapping
+            label.preferredMaxLayoutWidth = 230
+            label.verticalAlignmentMode = .center
+            let w = label.frame.width + 14, h = label.frame.height + 8
+            let show = max(2.2, 0.9 + Double(text.count) * 0.055)
+            let bubble = SKShapeNode(rect: CGRect(x: -w / 2, y: -h / 2, width: w, height: h), cornerRadius: 7)
+            bubble.fillColor = SnowmanLook.rgb(1, 1, 1, 0.96)
+            bubble.strokeColor = SnowmanLook.rgb(0.6, 0.7, 0.85)
+            bubble.lineWidth = 0.8
+            bubble.addChild(label)
+            // Above the hat if there's room under the menu bar, otherwise beside the head
+            var pos = CGPoint(x: 0, y: R * 2.1 + 12)
+            var tail = [CGPoint(x: -3, y: -h / 2 + 0.5), CGPoint(x: 3, y: -h / 2 + 0.5), CGPoint(x: -2, y: -h / 2 - 6)]
+            if head.y + pos.y + h / 2 > menuBottom - 4 {
+                let side: CGFloat = head.x + R + w + 16 > size.width ? -1 : 1
+                pos = CGPoint(x: side * (R + w / 2 + 12), y: 0)
+                let edge = -side * w / 2
+                tail = [CGPoint(x: edge + side * 0.5, y: -3), CGPoint(x: edge + side * 0.5, y: 3), CGPoint(x: edge - side * 7, y: -1)]
+            }
+            // never off the side of the screen
+            pos.x = max(w / 2 + 4 - head.x, min(size.width - w / 2 - 4 - head.x, pos.x))
+            let t = SnowmanLook.fill(bubble, SnowmanLook.poly(tail), SnowmanLook.rgb(1, 1, 1, 0.96))
+            t.zPosition = -0.01
+            bubble.position = pos
+            bubble.alpha = 0
+            bubble.setScale(0.3)
+            talk.addChild(bubble)
+            bubble.run(.sequence([
+                .wait(forDuration: start),
+                .group([.fadeIn(withDuration: 0.12), .scale(to: 1, duration: 0.12)]),
+                .wait(forDuration: show - 0.45),
+                .fadeOut(withDuration: 0.3),
+                .removeFromParent(),
+            ]))
+            start += show
+        }
+        talk.run(.sequence([.wait(forDuration: start + 0.2), .removeFromParent()]))
+    }
+
+    /// Poked or picked up: a snowman always has something to say about it. Sometimes it repeats what it
+    /// said when it was built (it clearly thinks you weren't listening), otherwise it complains.
+    func snowmanPoked(_ head: Snowball) {
+        let who = head.name.map { "\($0): " } ?? ""
+        if !head.said.isEmpty, Int.random(in: 0..<3) == 0 {
+            snowmanSay(head, [who + SnowScene.repeatIntros.randomElement()!] + head.said)
+        } else {
+            var line: String? = nil
+            while line == nil { line = SnowScene.fillNames(SnowScene.pickedUpLines.randomElement()!, name: head.name ?? "") }
+            snowmanSay(head, [who + line!])
+        }
+    }
+
+    static let repeatIntros = [
+        "As I was saying, before you so rudely grabbed me:",
+        "Fine. I'll repeat myself. Like your code does.",
+        "Again, slower, for the people in the back:",
+        "Ctrl+Z won't help you. Here it is again:",
+        "Did you not read the logs? Again:",
+        "Replaying the last message. No, there's no unsubscribe:",
+    ]
+
+    static let pickedUpLines = [
+        "Hands are WARM. Hands are WARM!",
+        "This is how it ends, isn't it?",
+        "Kidnapping. This is kidnapping.",
+        "Drop me and I'm suing.",
+        "Do you even have a plan? Like, a Jira ticket?",
+        "If I fall apart, it's on you. Literally.",
+        "Moving me to production without a code review?",
+        "Ah yes, refactor me. That always ends well.",
+        "Is this a migration? I wasn't told about a migration.",
+        "Please don't drag me into another meeting.",
+        "Careful, I'm load-bearing. For the vibes.",
+        "Ow! That's a breaking change!",
+        "You poke me like you poke production. Recklessly.",
+        "Stop. I'm not a button. Okay, I have buttons, but still.",
+        "I'm filing this under 'workplace incidents'.",
+        "I hope the AI that replaces you is gentler.",
+        "Every time you poke me, a unit test dies.",
+        "Do that again and I'll merge to main without asking.",
+        "Rate limit exceeded. Please poke again in 5 minutes.",
+        "403: Forbidden. Hands off.",
+        "Throw me and I'll come back as a stack overflow.",
+        "Wheee! …I hate this.",
+        "Put me down or I tell {a} what you said about the deadline.",
+        "Is this about the thing with {a}? Because I wasn't there.",
+        "Careful. {a} built the last one of me. Look how that turned out.",
+        "Unhand me. I have a 1:1 with {a} in five minutes.",
+        "I'm calling HR. Hi {hr}. Yes, it's me again.",
+        "Does {cto} know you're doing this in production?",
+        "{pm} says moving me is out of scope.",
+        "{mkt} is going to call this a bold strategic relocation.",
+        "{ux} will hate where you put me. Just so you know.",
+        "If you drop me, {dev} has to fix me. Think about that.",
+        "Was this {ceo}'s idea? It feels like {ceo}'s idea.",
+        "{ai}'s model predicted this. It also predicted I'd hate it.",
+        "Careful, {ecom} still hasn't recovered from the last outage.",
+        "Moving me won't fix your career, you know.",
+    ]
 
     // MARK: Snowball fights
 
     /// Set by the app: sends a snowball of this radius to the picked friend; false if nobody is picked
     var onThrow: ((CGFloat) -> Bool)?
+    /// Moves a dragged ball or snowman to the screen under this global point: ball sizes (bottom to top),
+    /// snowman look, grab offset, velocity. Returns false if no other screen is there.
+    var passDrag: ((CGPoint, [CGFloat], (face: Int, outfit: Int)?, CGPoint, CGVector) -> Bool)?
+
+    /// This screen's area in global coordinates (kept by the scene itself: macOS can swap the NSScreen objects)
+    var frameInScreens: CGRect { CGRect(origin: origin, size: size) }
+
+    /// The other screen at a global point, if any (set up by the app delegate)
+    var otherScene: ((CGPoint) -> SnowScene?)?
+
+    /// Is there another screen right below this x? Then there's no ground there: things fall through.
+    func isOpenBelow(_ x: CGFloat) -> Bool { otherScene?(CGPoint(x: x + origin.x, y: origin.y - 1)) != nil }
+
+    /// A snowball or snowman flying in from another screen (position in this screen's coordinates)
+    func flyIn(at p: CGPoint, vel: CGVector, radii: [CGFloat], look: (face: Int, outfit: Int)?) {
+        guard let bt = ballTex, let st = speckTex, !radii.isEmpty else { return }
+        var built: [Snowball] = []
+        for (i, rr) in radii.enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            if let below = built.last {
+                b.below = below
+                b.x = below.x
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.x = p.x
+                b.y = p.y
+            }
+            b.node.zPosition = (radii.count > 1 ? 8 : 6.5) + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        if let l = look, built.count >= 3 {
+            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
+            for (i, x) in built.enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
+        }
+        built[0].drop(vel: vel)
+        built[0].carried = true    // lands in one piece instead of bursting on the first window top it meets
+        trimBalls()
+    }
+
+    /// A ball or snowman dragged in from another screen: it carries on being dragged here
+    func adoptDrag(radii: [CGFloat], look: (face: Int, outfit: Int)?, offset: CGPoint, vel: CGVector) {
+        guard let bt = ballTex, let st = speckTex, !radii.isEmpty, dragBall == nil else { return }
+        let m = mouse()
+        var built: [Snowball] = []
+        for (i, rr) in radii.enumerated() {
+            let b = Snowball(body: bt, specks: st)
+            b.r = rr
+            b.dragging = i == 0
+            if let below = built.last {
+                b.below = below
+                b.x = below.x
+                b.y = below.y + below.r + rr * 0.82
+            } else {
+                b.x = m.x + offset.x
+                b.y = m.y + offset.y
+            }
+            b.node.zPosition = 8 + CGFloat(i) * 0.3
+            b.layout()
+            world.addChild(b.node)
+            balls.append(b)
+            built.append(b)
+        }
+        if let l = look, built.count >= 3 {
+            makeSnowman(built, lookFace: l.face, lookOutfit: l.outfit)
+            for (i, x) in built.enumerated() { x.node.zPosition = 8 + CGFloat(i) * 0.3 }
+        }
+        built[0].carried = built.count > 1
+        dragBall = built[0]
+        activeBall = nil
+        dragOffset = offset
+        dragTarget = m
+        dragVel = vel
+        updateMouseCapture()
+    }
     /// Same for a whole snowman (its face and outfit)
     var onThrowSnowman: ((SnowmanInfo) -> Bool)?
 
@@ -3295,7 +3689,7 @@ final class SnowScene: SKScene {
             if let p = piles[item.id], mouseOver(p, m) { return p }
             if item.rect.contains(m) { return nil }      // over a window's content
         }
-        if let g = ground, mouseOver(g, m) { return g }
+        if let g = ground, !behindDock(m.x), mouseOver(g, m) { return g }   // nothing to roll behind the Dock
         return nil
     }
 
@@ -3329,7 +3723,10 @@ final class SnowScene: SKScene {
         guard let b = activeBall else { return }
 
         // Move the ball to the mouse, staying on the surface
-        let lo = p.minX + b.r, hi = p.minX + p.width - b.r
+        var lo = p.minX + b.r, hi = p.minX + p.width - b.r
+        if p === ground, let r = dockRect {      // on the ground, a ball stops at the end of the Dock
+            if b.x <= r.midX { hi = min(hi, r.minX - 4 - b.r) } else { lo = max(lo, r.maxX + 4 + b.r) }
+        }
         let newX = lo < hi ? min(max(m.x, lo), hi) : b.x
         let moved = newX - b.x
         guard abs(moved) > 0.01 else { return }
@@ -3386,11 +3783,16 @@ final class SnowScene: SKScene {
         }
     }
 
+    /// Too many loose snowballs: remove the smallest ones first (the tiny ones that start whenever the mouse
+    /// brushes over snow), so a big ball you rolled yourself stays. Snowmen (and stacked balls) don't count
+    /// towards the limit and are never removed.
     func trimBalls() {
-        while balls.count > Cfg.maxBalls,
-              let i = balls.firstIndex(where: { b in
-                  !b.falling && !b.dragging && b.decor == nil && b !== activeBall && b.below == nil && above(b) == nil
-              }) {
+        while true {
+            let loose = balls.indices.filter { i in
+                let b = balls[i]
+                return !b.falling && !b.dragging && b.decor == nil && b !== activeBall && b.below == nil && above(b) == nil
+            }
+            guard loose.count > Cfg.maxBalls, let i = loose.min(by: { balls[$0].r < balls[$1].r }) else { return }
             balls[i].node.removeFromParent()
             balls.remove(at: i)
         }
@@ -3425,6 +3827,15 @@ final class SnowScene: SKScene {
                         splat(b, on: p)              // falling snowballs burst into a heap of snow
                         gone = true
                     }
+                } else if !CGRect(origin: .zero, size: size).contains(CGPoint(x: b.x, y: b.y)),
+                          let to = otherScene?(CGPoint(x: b.x + origin.x, y: b.y + origin.y)) {
+                    // Fell or flew off this screen onto another one: it carries on there
+                    print("❄︎ snowball flew over to the other screen")
+                    let st = b.carried ? stack(from: b) : [b]
+                    to.flyIn(at: CGPoint(x: b.x + origin.x - to.origin.x, y: b.y + origin.y - to.origin.y),
+                             vel: b.vel, radii: st.map { $0.r }, look: b.carried ? st.last?.look : nil)
+                    for x in st.dropFirst() { x.node.removeFromParent(); balls.removeAll { $0 === x } }
+                    gone = true
                 } else if b.y < -b.r * 2 || b.x < -100 || b.x > size.width + 100 {
                     gone = true
                 }
@@ -3442,6 +3853,10 @@ final class SnowScene: SKScene {
                     b.y = under.y + under.r + b.r * 0.82   // sits slightly sunk into the ball below
                     b.node.isHidden = under.node.isHidden
                 }
+            } else if let p = b.pile, p === ground, isOpenBelow(b.x) {
+                b.drop(vel: .zero)                 // no ground here (another screen is below): fall through
+            } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
+                land(b, on: d)                     // a ball behind the Dock hops up onto it, where you can reach it
             } else if let p = b.pile {
                 if let c = p.col(at: b.x) {
                     b.node.isHidden = p.occ[c]     // hidden behind a window in front
@@ -3454,11 +3869,11 @@ final class SnowScene: SKScene {
             }
             if gone {
                 b.node.removeFromParent()
-                balls.remove(at: i)
+                if let k = balls.firstIndex(where: { $0 === b }) { balls.remove(at: k) }
             } else {
                 b.layout()
             }
-            i -= 1
+            i = min(i, balls.count) - 1
         }
     }
 
@@ -3474,8 +3889,10 @@ final class SnowScene: SKScene {
         for item in order {
             if let p = piles[item.id], crosses(p) { return p }
         }
+        // Anything that would land on the ground behind the Dock lands on top of the Dock instead
+        if let d = dockPile, behindDock(x), let c = d.col(at: x), bottom < d.surface(c) { return d }
         // The ground catches everything that reaches the bottom, even where a window covers it
-        if let g = ground, let c = g.col(at: x), bottom < g.surface(c) { return g }
+        if let g = ground, !isOpenBelow(x), let c = g.col(at: x), bottom < g.surface(c) { return g }
         return nil
     }
 
@@ -3524,12 +3941,6 @@ final class SnowScene: SKScene {
     // Read all window frames (macOS origin is top-left, SpriteKit is bottom-left, so flip y)
     func pollWindows(dt: CGFloat) {
         let bounds = CGRect(origin: .zero, size: size)
-        // A maximized or full-screen window's top edge is right under the menu bar, so its snow would sit
-        // behind the menu bar: visible, but every click goes to the menu bar. Let the snow sit on the
-        // window's title bar instead. (macOS reports no menu bar on secondary displays even though they show one,
-        // so take the biggest of this screen's, the main screen's and the standard height.)
-        func band(_ s: NSScreen?) -> CGFloat { s.map { $0.frame.maxY - $0.visibleFrame.maxY } ?? 0 }
-        let topLimit = size.height - max(band(screen), band(NSScreen.screens.first), NSStatusBar.system.thickness)
         var newOrder: [(id: Int, rect: CGRect)] = []
         if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
             for w in info {
@@ -3540,9 +3951,8 @@ final class SnowScene: SKScene {
                       let b = CGRect(dictionaryRepresentation: bd as CFDictionary) else { continue }
                 let alpha = (w[kCGWindowAlpha as String] as? NSNumber)?.doubleValue ?? 1
                 if alpha < 0.05 || b.width < 80 || b.height < 40 { continue }
-                var lr = CGRect(x: b.minX - origin.x, y: primaryH - b.maxY - origin.y, width: b.width, height: b.height)
+                let lr = CGRect(x: b.minX - origin.x, y: primaryH - b.maxY - origin.y, width: b.width, height: b.height)
                 if !lr.intersects(bounds) { continue }   // window is on another screen
-                if lr.maxY > topLimit - 2 { lr.size.height = topLimit - Cfg.titleBarDrop - lr.minY }
                 if lr.height < 40 { continue }
                 newOrder.append((id: numN.intValue, rect: lr))
             }
@@ -3587,10 +3997,50 @@ final class SnowScene: SKScene {
         }
 
         computeOcclusion()
+        clearBehindDock()
+        meltAcc += dt
+        if meltAcc >= 0.5 {                  // melting is slow, so twice a second is plenty
+            meltSnow(meltAcc)
+            meltAcc = 0
+        }
         updateLights()
         for p in piles.values { p.redraw() }
         dockPile?.redraw()
         ground?.redraw()
+    }
+
+    var meltAcc: CGFloat = 0
+
+    /// Snow slowly melts everywhere (a little faster where it's deep), so it never builds up forever.
+    /// Snowballs and snowmen don't melt.
+    func meltSnow(_ dt: CGFloat) {
+        var all = Array(piles.values)
+        if let d = dockPile { all.append(d) }
+        if let g = ground { all.append(g) }
+        for p in all {
+            var changed = false
+            for c in 0..<p.count where p.h[c] > 0 {
+                p.h[c] = max(0, p.h[c] - dt * (Cfg.meltRate + p.h[c] * 0.003))
+                changed = true
+            }
+            if changed { p.dirty = true }
+        }
+    }
+
+    /// Is this x on the ground hidden behind the Dock?
+    func behindDock(_ x: CGFloat) -> Bool {
+        guard let r = dockRect else { return false }
+        return x > r.minX - 4 && x < r.maxX + 4
+    }
+
+    /// No snow on the ground behind the Dock, not even what a snowball splat or a slide spreads there
+    func clearBehindDock() {
+        guard let g = ground, let r = dockRect, let lo = g.col(at: max(0, r.minX - 4)),
+              let hi = g.col(at: min(size.width - 1, r.maxX + 4)), lo <= hi else { return }
+        for c in lo...hi where g.h[c] > 0 {
+            g.h[c] = 0
+            g.dirty = true
+        }
     }
 
     func updateDock() {
@@ -3633,16 +4083,25 @@ final class SnowScene: SKScene {
            abs(old.minX - r.minX) < 0.5, abs(old.width - r.width) < 0.5, abs(old.maxY - r.maxY) < 0.5 {
             return
         }
-        // Dock resized (new app opened, magnification): drop its snow and start again
+        // Dock resized (new app opened, magnification): drop its snow and start again. Snowballs and
+        // snowmen standing on it stay on the resized Dock instead of falling off and bursting.
+        var residents: [Snowball] = []
         if let p = dockPile {
+            residents = balls.filter { $0.pile === p && !$0.falling && !$0.dragging }
+            for b in residents { b.pile = nil }
             release(p, vel: .zero, id: SnowScene.dockID)
             p.remove()
             dockPile = nil
         }
         dockRect = r
         if let r = r {
-            dockPile = Pile(minX: r.minX, topY: r.maxY + Cfg.dockTopOffset, width: r.width,
+            // Keep the snow off the Dock's rounded ends, so it never hangs out past the edge
+            let inset = min(Cfg.dockSnowInset, r.width / 4)
+            dockPile = Pile(minX: r.minX + inset, topY: r.maxY + Cfg.dockTopOffset, width: r.width - 2 * inset,
                             maxH: Cfg.dockPileMax, parent: world)
+        }
+        for b in residents {
+            if let d = dockPile { land(b, on: d) } else { b.drop(vel: .zero) }
         }
     }
 
@@ -3666,7 +4125,7 @@ final class SnowScene: SKScene {
         if let g = ground {
             for c in 0..<g.count {
                 let pt = CGPoint(x: g.colX(c), y: 1)
-                var o = false
+                var o = isOpenBelow(pt.x)              // another screen below: no ground here
                 for item in order where item.rect.contains(pt) { o = true; break }
                 if o != g.occ[c] {
                     g.occ[c] = o
@@ -3728,12 +4187,15 @@ final class SnowScene: SKScene {
                     }
                 } }
                 // Finally the bottom of the screen
+                // (snow that falls behind the Dock just disappears: you can't reach it there)
                 if !gone, let g = ground, let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if !g.occ[c] { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                    if !g.occ[c] && !behindDock(g.colX(c)) { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
                     gone = true
                 }
             }
             if !gone {
+                // Snow that slips behind the Dock (past its top) is gone
+                if let r = dockRect, behindDock(p.x), p.y < r.maxY - 3 { gone = true }
                 // Flakes that fall "behind" a window disappear
                 if !f.inFront {
                     for item in order where item.rect.contains(p) { gone = true; break }
@@ -3887,6 +4349,16 @@ final class SnowNet {
 }
 
 /// Lets the very first click reach the scene even though this app is never the active app
+/// Invisible strip above the menu bar: a click on a snowball there grabs it instead of opening a menu
+final class CatcherView: NSView {
+    weak var scene: SnowScene?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func mouseDown(with event: NSEvent) {
+        guard let s = scene else { return }
+        s.grab(at: s.mouse(), takeApart: event.modifierFlags.contains(.option))
+    }
+}
+
 final class OverlaySKView: SKView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
@@ -3898,6 +4370,7 @@ final class OverlayWindow: NSPanel {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var windows: [OverlayWindow] = []
+    var catchers: [OverlayWindow] = []    // click catchers above the menu bar, one per screen
     var scenes: [SnowScene] = []
     var statusItem: NSStatusItem!
     var pauseItem: NSMenuItem!
@@ -3964,8 +4437,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// One overlay window + scene per screen (snow state resets when screens change)
     func buildWindows() {
-        for w in windows { w.orderOut(nil) }
-        windows.removeAll(); scenes.removeAll()
+        for w in windows + catchers { w.orderOut(nil) }
+        windows.removeAll(); catchers.removeAll(); scenes.removeAll()
         let primaryH = NSScreen.screens.first?.frame.height ?? 0
         for screen in NSScreen.screens {
             // A non-activating panel can take a click (to grab a snowball) without stealing focus from your apps
@@ -3991,12 +4464,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             scene.screen = screen
             scene.onThrow = { [weak self] r in self?.throwBall(r) ?? false }
             scene.onThrowSnowman = { [weak self] l in self?.throwSnowman(l) ?? false }
+            scene.otherScene = { [weak self, weak scene] g in
+                self?.scenes.first { $0 !== scene && $0.frameInScreens.contains(g) }
+            }
+            scene.passDrag = { [weak self, weak scene] g, radii, look, offset, vel in
+                guard let self, let to = self.scenes.first(where: { $0 !== scene && $0.frameInScreens.contains(g) })
+                else { return false }
+                print("❄︎ snowball dragged over to the other screen")
+                to.adoptDrag(radii: radii, look: look, offset: offset, vel: vel)
+                return true
+            }
             scene.isPaused = userPaused
             view.presentScene(scene)
             window.contentView = view
             window.setFrame(screen.frame, display: true)
             if !userPaused { window.orderFrontRegardless() }
             windows.append(window); scenes.append(scene)
+
+            // A see-through strip over the menu bar, above it, to grab snowballs sitting behind the menu bar
+            let barH = max(screen.frame.maxY - screen.visibleFrame.maxY, NSStatusBar.system.thickness) + 2
+            let strip = NSRect(x: screen.frame.minX, y: screen.frame.maxY - barH, width: screen.frame.width, height: barH)
+            let catcher = OverlayWindow(contentRect: strip, styleMask: [.borderless, .nonactivatingPanel],
+                                        backing: .buffered, defer: false)
+            catcher.hidesOnDeactivate = false
+            catcher.becomesKeyOnlyIfNeeded = true
+            catcher.isOpaque = false
+            catcher.backgroundColor = .clear
+            catcher.hasShadow = false
+            catcher.ignoresMouseEvents = true
+            catcher.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+            catcher.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+            let cv = CatcherView(frame: NSRect(origin: .zero, size: strip.size))
+            cv.scene = scene
+            catcher.contentView = cv
+            catcher.setFrame(strip, display: false)
+            scene.catcher = catcher
+            if !userPaused { catcher.orderFrontRegardless() }
+            catchers.append(catcher)
         }
     }
 
@@ -4138,7 +4642,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             s.isPaused = false                // SpriteKit pauses the scene too when the view is paused
         }
         for v in skViews { v.isPaused = false }
-        for w in windows { w.orderFrontRegardless() }
+        for w in windows + catchers { w.orderFrontRegardless() }
     }
 
     func checkRendering() {
@@ -4225,7 +4729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if userPaused {
             for s in scenes { s.isPaused = true }
             for v in skViews { v.isPaused = true }
-            for w in windows { w.orderOut(nil) }
+            for w in windows + catchers { w.orderOut(nil) }
             pauseItem.title = "Resume Snow"
         } else {
             pauseItem.title = "Pause Snow"
