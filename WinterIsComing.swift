@@ -4700,6 +4700,8 @@ final class SnowScene: SKScene {
                 b.drop(vel: .zero)                 // no ground here (another screen is below): fall through
             } else if let p = b.pile, p === ground, behindDock(b.x), let d = dockPile {
                 land(b, on: d)                     // a ball behind the Dock hops up onto it, where you can reach it
+            } else if let p = b.pile, p !== dockPile, hiddenByDock(CGPoint(x: b.x, y: p.topY + 1)), let d = dockPile {
+                land(b, on: d)                     // same for a ball on a window top that's lower than the Dock
             } else if let p = b.pile {
                 if let c = p.col(at: b.x) {
                     b.node.isHidden = p.occ[c]     // hidden behind a window in front
@@ -4876,6 +4878,12 @@ final class SnowScene: SKScene {
         return x > r.minX - 4 && x < r.maxX + 4
     }
 
+    /// Is this point hidden behind the Dock (e.g. the part of a window top that's lower than the Dock)?
+    func hiddenByDock(_ pt: CGPoint) -> Bool {
+        guard let r = dockRect else { return false }
+        return behindDock(pt.x) && pt.y < r.maxY
+    }
+
     /// No snow on the ground behind the Dock, not even what a snowball splat or a slide spreads there
     func clearBehindDock() {
         guard let g = ground, let r = dockRect, let lo = g.col(at: max(0, r.minX - 4)),
@@ -4929,10 +4937,15 @@ final class SnowScene: SKScene {
         // Dock resized (new app opened, magnification): drop its snow and start again. Snowballs and
         // snowmen standing on it stay on the resized Dock instead of falling off and bursting.
         var residents: [Snowball] = []
+        var oldSnow: (minX: CGFloat, h: [CGFloat])? = nil
         if let p = dockPile {
             residents = balls.filter { $0.pile === p && !$0.falling && !$0.dragging }
             for b in residents { b.pile = nil }
-            release(p, vel: .zero, id: SnowScene.dockID)
+            if r != nil {
+                oldSnow = (p.minX, p.h)            // the Dock only changed size: its snow moves with it
+            } else {
+                release(p, vel: .zero, id: SnowScene.dockID)
+            }
             p.remove()
             dockPile = nil
         }
@@ -4942,6 +4955,13 @@ final class SnowScene: SKScene {
             let inset = min(Cfg.dockSnowInset, r.width / 4)
             dockPile = Pile(minX: r.minX + inset, topY: r.maxY + Cfg.dockTopOffset, width: r.width - 2 * inset,
                             maxH: Cfg.dockPileMax, parent: world)
+            if let d = dockPile, let old = oldSnow {
+                for c in 0..<d.count {
+                    let oc = Int((d.colX(c) - old.minX) / Cfg.colW)
+                    if oc >= 0 && oc < old.h.count { d.h[c] = min(old.h[oc], d.caps[c]) }
+                }
+                d.dirty = true
+            }
         }
         for b in residents {
             if let d = dockPile { land(b, on: d) } else { b.drop(vel: .zero) }
@@ -4954,7 +4974,7 @@ final class SnowScene: SKScene {
             guard let p = piles[item.id] else { continue }
             for c in 0..<p.count {
                 let pt = CGPoint(x: p.colX(c), y: p.topY + 1)
-                var o = pt.x < 0 || pt.x > size.width || pt.y > size.height
+                var o = pt.x < 0 || pt.x > size.width || pt.y > size.height || hiddenByDock(pt)
                 if !o {
                     for j in 0..<i where order[j].rect.contains(pt) { o = true; break }
                 }
@@ -5009,7 +5029,8 @@ final class SnowScene: SKScene {
             }
             if !gone && p.y < prevY {
                 // The Dock is always in front of every window
-                if !gone, let d = dockPile, let c = d.col(at: p.x),
+                if !gone, let d = dockPile,
+                   let c = d.col(at: p.x) ?? (behindDock(p.x) ? d.col(at: min(max(p.x, d.minX), d.minX + d.width - 0.5)) : nil),
                    !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
                     let s = d.surface(c)
                     if prevY >= s && p.y < s {
