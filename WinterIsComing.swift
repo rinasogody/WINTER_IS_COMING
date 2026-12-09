@@ -66,9 +66,14 @@ enum Cfg {
     var lastError = ""
 
     init() {
-        // On first run macOS shows a prompt asking you to grant the permission
-        let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
-        trusted = AXIsProcessTrustedWithOptions(opts)
+        // Let macOS show its permission prompt only the very first time. A tracker is made for every screen,
+        // so asking each time brought the prompt back on every login and every monitor plugged in.
+        if UserDefaults.standard.bool(forKey: "askedAccessibility") {
+            trusted = AXIsProcessTrusted()
+        } else {
+            UserDefaults.standard.set(true, forKey: "askedAccessibility")
+            trusted = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+        }
     }
 
     /// Frame of the Dock icon area (global macOS coordinates, origin top-left); nil if unavailable
@@ -5594,9 +5599,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc func showGuide() {
         let alert = NSAlert()
         alert.messageText = "Welcome to WinterIsComing ❄️"
-        alert.informativeText = """
-        It's snowing on your desktop! Here's what you can do:
-
+        alert.informativeText = "It's snowing on your desktop! Here's what you can do:"
+        let text = """
         ⚪  Roll a snowball: slide your mouse sideways over snow
         🎳  Push it: roll one snowball into another
         🖐️  Carry it: hold the left mouse button on a snowball and drag
@@ -5607,73 +5611,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ✨  Hang fairy lights: ❄︎ menu → Fairy Lights
         🧊  Leave your Mac alone and the screen frosts over from the edges. Click the ice to shatter it, or just keep working and it melts
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
-        🔫  Snow guns: set medium or bigger snowballs down by hand in one of the shapes below (drag one right next to another and let go; pushing them together doesn't count) and they get sculpted into a snow gun. Drop snowballs anywhere on it to load its magazine, as many as you like: they stack up exactly as they are, never become snowmen and don't burst. Click the gun to fire at the friend you picked (nobody picked: it fires across your screen). ⌥ Option-click a gun to smash it
-            • Machine gun: 2 stacked + 1 set beside the top one; it points toward that side. Fires the top snowball at its own size, as fast as you can click
-            • Cannon: 2 side by side + 1 stacked on top of one. Click to light the fuse; 3 seconds later it fires a giant snowball, 1.5× bigger than you can roll, away from the ball without the barrel
+        🔫  Artillery: you can build a machine gun and a cannon out of snowballs to power up your snowball fights. How? Figure it out!
         🔨  Hammer: ❄︎ menu → Hammer. Click to smash snowmen, snowballs and snow guns, shatter all the frost at once, or bonk the elf. Turn it off in the menu to use your apps again
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
         """
-        let pic = NSImageView(frame: NSRect(x: 0, y: 0, width: 540, height: 205))
-        pic.image = gunPicture()
-        alert.accessoryView = pic
+        // The list scrolls inside a box that always fits on the screen, so the button stays reachable
+        let w: CGFloat = 440
+        let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: w, height: 10))
+        tv.string = text
+        tv.font = NSFont.systemFont(ofSize: 12)
+        tv.textColor = .labelColor
+        tv.drawsBackground = false
+        tv.isEditable = false
+        tv.textContainerInset = NSSize(width: 2, height: 4)
+        tv.isVerticallyResizable = true
+        tv.textContainer?.widthTracksTextView = true
+        tv.layoutManager?.ensureLayout(for: tv.textContainer!)
+        let full = (tv.layoutManager?.usedRect(for: tv.textContainer!).height ?? 300) + 12
+        tv.frame.size.height = full
+        let room = (NSScreen.main?.visibleFrame.height ?? 700) - 260
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: w, height: max(120, min(full, room))))
+        scroll.documentView = tv
+        scroll.hasVerticalScroller = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        alert.accessoryView = scroll
         alert.addButton(withTitle: "Let it snow!")
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
-    }
-
-    /// How to build the two guns, and what they turn into, for the How to Play window
-    func gunPicture() -> NSImage {
-        let mg = makeSnowGunArt(cannon: false, width: 200), cn = makeSnowGunArt(cannon: true, width: 190)
-        return NSImage(size: NSSize(width: 540, height: 340), flipped: false) { _ in
-            let line = NSColor.secondaryLabelColor, text = NSColor.labelColor
-            func ball(_ x: CGFloat, _ y: CGFloat, _ r: CGFloat, ammo: Bool = false) {
-                let p = NSBezierPath(ovalIn: NSRect(x: x - r, y: y - r, width: r * 2, height: r * 2))
-                NSColor.white.setFill()
-                p.fill()
-                line.setStroke()
-                p.lineWidth = 1.5
-                if ammo { p.setLineDash([4, 3], count: 2, phase: 0) }
-                p.stroke()
-            }
-            func label(_ s: String, _ x: CGFloat, _ y: CGFloat, bold: Bool = false) {
-                let a: [NSAttributedString.Key: Any] = [.font: bold ? NSFont.boldSystemFont(ofSize: 13) : NSFont.systemFont(ofSize: 11),
-                                                        .foregroundColor: bold ? text : line]
-                let w = (s as NSString).size(withAttributes: a).width
-                (s as NSString).draw(at: NSPoint(x: x - w / 2, y: y), withAttributes: a)
-            }
-            func ground(_ x0: CGFloat, _ x1: CGFloat, _ y: CGFloat) {
-                let p = NSBezierPath()
-                p.move(to: NSPoint(x: x0, y: y)); p.line(to: NSPoint(x: x1, y: y))
-                line.setStroke(); p.lineWidth = 1; p.stroke()
-            }
-            func arrow(_ x: CGFloat) {
-                let p = NSBezierPath()
-                p.move(to: NSPoint(x: x, y: 92)); p.line(to: NSPoint(x: x, y: 118))
-                p.move(to: NSPoint(x: x - 6, y: 111)); p.line(to: NSPoint(x: x, y: 118)); p.line(to: NSPoint(x: x + 6, y: 111))
-                line.setStroke(); p.lineWidth = 1.5; p.stroke()
-            }
-            func gun(_ art: SnowGunArt, _ cx: CGFloat, ammo: Int) {
-                let o = NSPoint(x: cx - art.image.size.width / 2, y: 128)
-                ground(cx - 120, cx + 120, 128)
-                art.image.draw(at: o, from: .zero, operation: .sourceOver, fraction: 1)
-                var y = o.y + art.seat.y + 14 * 0.82
-                for _ in 0..<ammo { ball(o.x + art.seat.x, y, 14, ammo: true); y += 14 + 14 * 0.82 }
-            }
-            label("Machine gun", 135, 318, bold: true)
-            gun(mg, 135, ammo: 3)
-            arrow(135)
-            ground(40, 230, 30)
-            ball(120, 52, 22); ball(120, 86, 15); ball(150, 86, 15)
-            label("2 stacked + 1 set beside the top", 135, 8)
-            label("Cannon", 405, 318, bold: true)
-            gun(cn, 405, ammo: 2)
-            arrow(405)
-            ground(310, 500, 30)
-            ball(383, 52, 22); ball(427, 52, 22); ball(427, 87, 15)
-            label("2 side by side + 1 stacked on top", 405, 8)
-            return true
-        }
     }
 
     /// While the hammer is on, clicks smash things instead of reaching your apps (turn it off here again)

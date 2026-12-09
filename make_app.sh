@@ -49,8 +49,10 @@ cat > "$APP/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# 4. Ad-hoc signature (free; required for apps to run on Apple silicon)
-codesign --force --deep --sign - "$APP"
+# 4. Ad-hoc signature (free; required for apps to run on Apple silicon). The designated requirement names
+#    the bundle id instead of this build's hash, so macOS keeps the Accessibility permission across rebuilds
+#    and updates instead of asking again every time.
+codesign --force --deep --sign - -r='designated => identifier "io.github.yike-shi.winteriscoming"' "$APP"
 
 # 5. Zip it for GitHub Releases (ditto keeps the app bundle intact)
 ditto -c -k --keepParent "$APP" "$ZIP"
