@@ -4902,15 +4902,17 @@ final class SnowScene: SKScene {
                            width: f.width + 2 * Cfg.dockPad, height: f.height)
             // The AX frame can reach a bit above the visible Dock shelf. When the Dock is always
             // shown, the space macOS reserves for it (bottom of visibleFrame) is a better top edge.
+            var reservedNote = ""
             if let screen = screen {
                 let reserved = screen.visibleFrame.minY - screen.frame.minY
+                reservedNote = ", reserved \(Int(reserved))"
                 if reserved > 10 && reserved < s.maxY { s.size.height = reserved - s.minY }
             }
             // Only handle a Dock that sits at the bottom of the screen and is currently on screen.
             // With auto-hide, a hidden Dock is reported below the screen edge, so it fails this check.
             if s.width > s.height && s.minY < 40 && s.maxY > 8 {
                 r = s
-                status = "found at x=\(Int(s.minX)) width=\(Int(s.width)) top=\(Int(s.maxY)) (AX top \(Int(size.height - f.minY)), screen \(Int(size.width))x\(Int(size.height)))"
+                status = "found at x=\(Int(s.minX)) width=\(Int(s.width)) top=\(Int(s.maxY)) (AX top \(Int(size.height - f.minY))\(reservedNote), screen \(Int(size.width))x\(Int(size.height)))"
             } else {
                 status = "ignored (not at bottom or hidden), AX frame = \(f)"
             }
@@ -4920,7 +4922,7 @@ final class SnowScene: SKScene {
         // Log only problems, and only when the status changes, so the terminal stays quiet
         let key = status.components(separatedBy: " at ").first ?? status
         if key != lastDockStatus {
-            if r == nil { print("❄︎ Dock " + status) }
+            print("❄︎ Dock " + status)
             lastDockStatus = key
         }
         // Reading the Dock sometimes fails for a moment (it's busy, or the Mac just woke up). Keep its snow,
