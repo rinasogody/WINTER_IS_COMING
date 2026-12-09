@@ -2491,6 +2491,8 @@ final class SnowScene: SKScene {
     var dockMisses = 0                           // reads of the Dock that failed in a row
     var elf: ShovelElf?
     var elfOn = (UserDefaults.standard.object(forKey: "elf") as? Bool) ?? true   // on by default
+    /// Off = work mode: snow still falls but doesn't pile up anywhere, and hovering never rolls a snowball
+    var snowPlay = (UserDefaults.standard.object(forKey: "snowPlay") as? Bool) ?? true
     static let dockID = -2
     static let elfID = -4                        // snow thrown by the elf (never buries him)
     var elfBubble: SKNode?
@@ -2878,6 +2880,17 @@ final class SnowScene: SKScene {
     }
 
     // MARK: Snow-shoveling elf
+
+    /// Turn snow piles and snowballs on or off. Turning them off clears what's there now.
+    func setSnowPlay(_ on: Bool) {
+        snowPlay = on
+        UserDefaults.standard.set(on, forKey: "snowPlay")
+        if !on {
+            dragBall = nil
+            activeBall = nil
+            clearAll()
+        }
+    }
 
     func setElf(_ on: Bool) {
         elfOn = on
@@ -4141,7 +4154,7 @@ final class SnowScene: SKScene {
     }
 
     func landCaughtBall(x: CGFloat, r: CGFloat) {
-        guard let g = ground, let bt = ballTex, let st = speckTex else { return }
+        guard snowPlay, let g = ground, let bt = ballTex, let st = speckTex else { return }
         let b = Snowball(body: bt, specks: st)
         b.r = r
         b.x = min(max(x, r), size.width - r)
@@ -4158,7 +4171,7 @@ final class SnowScene: SKScene {
 
     /// A friend's snowman drops in from above the screen in one piece and lands on its feet
     func catchSnowman(face: Int, outfit: Int, radii: [CGFloat], from: String) {
-        guard let bt = ballTex, let st = speckTex else { return }
+        guard snowPlay, let bt = ballTex, let st = speckTex else { return }
         let x = visibleLandingX(margin: radii.max() ?? 30)
         var built: [Snowball] = []
         for (i, rr) in radii.enumerated() {
@@ -4533,7 +4546,7 @@ final class SnowScene: SKScene {
         let m = mouse()
         let dx = m.x - lastMouse.x
         lastMouse = m
-        guard let p = surfaceUnderMouse(m) else { activeBall = nil; return }
+        guard snowPlay, let p = surfaceUnderMouse(m) else { activeBall = nil; return }
         guard abs(dx) > 0.2 else { return }
 
         // Keep rolling the current ball, pick up a resting one under the mouse, or start a new one
@@ -5036,7 +5049,7 @@ final class SnowScene: SKScene {
                    !(f.isClump && f.ignoreID == SnowScene.dockID && t < f.ignoreUntil) {
                     let s = d.surface(c)
                     if prevY >= s && p.y < s {
-                        d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16) * Cfg.dockGain)
+                        if snowPlay { d.add(at: c, amount: (f.isClump ? 1.6 : f.size * 0.16) * Cfg.dockGain) }
                         gone = true
                     }
                 }
@@ -5047,7 +5060,7 @@ final class SnowScene: SKScene {
                     guard let c = pile.col(at: p.x), !pile.occ[c] else { continue }
                     let s = pile.surface(c)
                     if prevY >= s && p.y < s {
-                        pile.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.16)
+                        if snowPlay { pile.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.16) }
                         gone = true
                         break
                     }
@@ -5055,7 +5068,7 @@ final class SnowScene: SKScene {
                 // Finally the bottom of the screen
                 // (snow that falls behind the Dock just disappears: you can't reach it there)
                 if !gone, let g = ground, let c = g.col(at: p.x), p.y < g.surface(c) {
-                    if !g.occ[c] && !behindDock(g.colX(c)) { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
+                    if snowPlay && !g.occ[c] && !behindDock(g.colX(c)) { g.add(at: c, amount: f.isClump ? 1.6 : f.size * 0.12) }
                     gone = true
                 }
             }
@@ -5242,6 +5255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var pauseItem: NSMenuItem!
     var lightsItem: NSMenuItem!
     var elfItem: NSMenuItem!
+    var snowPlayItem: NSMenuItem!
     var amountItems: [NSMenuItem] = []
     var userPaused = false          // paused from the menu (SpriteKit's own isPaused also changes on sleep, so we can't rely on it)
     var sessionActive = true        // false while the screen is locked or another user is logged in
@@ -5543,6 +5557,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         amount.submenu = sub
         menu.addItem(amount)
 
+        snowPlayItem = NSMenuItem(title: "Snow Piles & Snowballs ⛄️", action: #selector(toggleSnowPlay), keyEquivalent: "s")
+        snowPlayItem.target = self
+        snowPlayItem.state = ((UserDefaults.standard.object(forKey: "snowPlay") as? Bool) ?? true) ? .on : .off
+        menu.addItem(snowPlayItem)
+
         lightsItem = NSMenuItem(title: "Fairy Lights ✨", action: #selector(toggleLights), keyEquivalent: "l")
         lightsItem.target = self
         lightsItem.state = UserDefaults.standard.bool(forKey: "fairyLights") ? .on : .off
@@ -5636,6 +5655,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         🎯  Snowball fights: pick a friend on the same network under ❄︎ → Throw Snowballs At, then fling a snowball (or a whole snowman) hard
         🔫  Artillery: you can build a machine gun and a cannon out of snowballs to power up your snowball fights. How? Figure it out!
         🔨  Hammer: ❄︎ menu → Hammer. Click to smash snowmen, snowballs and snow guns, shatter all the frost at once, or bonk the elf. Turn it off in the menu to use your apps again
+        💼  Work mode: ❄︎ menu → Snow Piles & Snowballs (or ⌘S while the menu is open). Turn it off and the snow just falls, nothing piles up and hovering never makes a snowball
 
         Find everything under the ❄︎ in your menu bar. To get snow on the Dock too, allow this app in System Settings → Privacy & Security → Accessibility.
         """
@@ -5676,6 +5696,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let on = lightsItem.state != .on
         for s in scenes { s.setLights(on) }
         lightsItem.state = on ? .on : .off
+    }
+
+    /// Work mode: switch this off and the snow just falls, nothing piles up and hovering makes no snowballs
+    @objc func toggleSnowPlay() {
+        let on = snowPlayItem.state != .on
+        for s in scenes { s.setSnowPlay(on) }
+        snowPlayItem.state = on ? .on : .off
     }
 
     @objc func toggleElf() {
